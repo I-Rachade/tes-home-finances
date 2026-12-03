@@ -1,6 +1,9 @@
 // Business rules shared by the API and the tests. No Cloudflare imports here.
 
-/** Access to the entries: 0 none, 1 records entries and sees their own, 2 records entries and sees everyone's. */
+/**
+ * Access: 0 none; 1 records entries in their own cash box and sees their own; 2 also manages the general cash box:
+ * records entries in it, confirms deposits, hands out cash and sees every box and entry.
+ */
 export const ACCESS = {none: 0, own: 1, all: 2} as const;
 export const validAccess = (value: unknown): value is 0 | 1 | 2 => value === 0 || value === 1 || value === 2;
 
@@ -32,7 +35,7 @@ export const PASSWORD_MAX = 128;
 export const COLORS = ["#0f7a55", "#7b68ee", "#ec4899", "#ef4444", "#f97316", "#f59e0b", "#14b8a6", "#06b6d4", "#3b82f6", "#64748b"];
 
 export type EntryInput = {
-  kind: EntryKind; date: string; amount: number; categoryId: number; project: string;
+  kind: EntryKind; date: string; amount: number; categoryId: number; project: string; general: boolean;
   payment: string; label: string; note: string; receiptId: string | null; receiptName: string | null;
 };
 
@@ -99,9 +102,27 @@ export function parseEntry(input: unknown, today = new Date()): {entry: EntryInp
     receiptName = clean(raw.receiptName, 200) || "reçu";
   }
   return {entry: {
-    kind: raw.kind, date: raw.date as string, amount, categoryId, project: clean(raw.project, PROJECT_MAX).replace(/\s+/g, " "),
+    kind: raw.kind, date: raw.date as string, amount, categoryId, general: raw.box === "general", project: clean(raw.project, PROJECT_MAX).replace(/\s+/g, " "),
     payment: raw.payment, label: clean(raw.label, LABEL_MAX), note: clean(raw.note, NOTE_MAX), receiptId, receiptName,
   }};
+}
+
+export type TransferInput = {toGeneral: boolean; userId: number | null; amount: number; date: string; payment: string; note: string};
+
+/**
+ * Checks a transfer between cash boxes: « deposit » takes money from the sender's own box to the general box,
+ * « handout » takes money from the general box to a member's box (userId).
+ */
+export function parseTransfer(input: unknown, today = new Date()): {transfer: TransferInput} | {error: string} {
+  const raw = isObject(input) ? input : {};
+  if (raw.type !== "deposit" && raw.type !== "handout") return {error: "Type de mouvement inconnu."};
+  const amount = parseAmount(raw.amount);
+  if (amount === null) return {error: "Montant invalide : un nombre entier de FCFA, supérieur à 0."};
+  if (!validEntryDate(raw.date, today)) return {error: "Date invalide."};
+  if (typeof raw.payment !== "string" || !Object.hasOwn(PAYMENTS, raw.payment)) return {error: "Choisissez le moyen de paiement."};
+  const userId = raw.type === "handout" ? positiveId(raw.userId) : null;
+  if (raw.type === "handout" && userId === null) return {error: "Choisissez la personne qui reçoit l’argent."};
+  return {transfer: {toGeneral: raw.type === "deposit", userId, amount, date: raw.date as string, payment: raw.payment, note: clean(raw.note, NOTE_MAX)}};
 }
 
 /** Checks a new category. Returns the cleaned name and kind, or a French error message. */

@@ -3,7 +3,7 @@ import type {Env} from "./env.ts";
 import {allowAttempt, currentUser, endSessions, login, logout, openSession, passwordRecord, recordFailure, sameText, type User} from "./auth.ts";
 import {
   ACCESS, COLORS, RECEIPT_MAX_BYTES, RECEIPT_TYPES, clean, normalizeUsername, parseCategory, parseEntry, passwordProblem,
-  positiveId, validAccess, validColor, validUsername, validUuid,
+  parseTransfer, positiveId, validAccess, validColor, validUsername, validUuid,
 } from "./rules.ts";
 
 /** The HTML pages, passed in by the entry point (tests pass placeholders). */
@@ -74,6 +74,8 @@ export async function handle(request: Request, env: Env, pages: Pages): Promise<
     if (path === "/api/data" && method === "GET") return data(env, user);
     if (path === "/api/entries" && method === "POST") return addEntry(request, env, user);
     if (path === "/api/categories" && method === "POST") return addCategory(request, env, user);
+    if (path === "/api/transfers" && method === "POST") return addTransfer(request, env, user);
+    if (path === "/api/transfers/decide" && method === "POST") return decideTransfer(request, env, user);
     if (path === "/api/receipts" && method === "POST") return uploadReceipt(request, env, user);
     const receipt = path.match(/^\/api\/receipts\/([0-9a-f-]{36})$/);
     if (receipt && method === "GET") return readReceipt(env, user, receipt[1]);
@@ -169,28 +171,109 @@ async function saveUser(request: Request, env: Env, admin: User) {
 
 type EntryRow = {
   id: number; kind: string; date: string; amount: number; payment: string; label: string; project: string; note: string;
-  receipt_id: string | null; receipt_name: string | null; created_at: string; category: string; user: string;
+  receipt_id: string | null; receipt_name: string | null; created_at: string; category: string; user: string; box: string | null;
+};
+
+/** Key of a cash box in the balances: the owner's id, or 0 for the general box. */
+const boxKey = (owner: number | null) => owner ?? 0;
+type Balance = {balance: number; pendingOut: number; pendingIn: number};
+
+/**
+ * The balance of every cash box: income minus expenses, plus confirmed transfers received, minus transfers sent.
+ * A pending transfer has already left the sender's box and is shown apart on the receiver's side until confirmed.
+ */
+async function balances(env: Env) {
+  const [entries, transfers] = await Promise.all([
+    env.DB.prepare("SELECT COALESCE(box_user_id,0) AS box,SUM(CASE kind WHEN 'income' THEN amount ELSE -amount END) AS total FROM entries WHERE deleted_at IS NULL GROUP BY 1").all<{box: number; total: number}>(),
+    env.DB.prepare("SELECT COALESCE(from_user_id,0) AS f,COALESCE(to_user_id,0) AS t,status,SUM(amount) AS total FROM transfers WHERE status<>'refused' GROUP BY 1,2,3").all<{f: number; t: number; status: string; total: number}>(),
+  ]);
+  const map = new Map<number, Balance>();
+  const get = (key: number) => map.get(key) ?? map.set(key, {balance: 0, pendingOut: 0, pendingIn: 0}).get(key)!;
+  for (const row of entries.results) get(row.box).balance += row.total;
+  for (const row of transfers.results) {
+    get(row.f).balance -= row.total;
+    if (row.status === "confirmed") get(row.t).balance += row.total;
+    else {
+      get(row.f).pendingOut += row.total;
+      get(row.t).pendingIn += row.total;
+    }
+  }
+  return (key: number) => map.get(key) ?? {balance: 0, pendingOut: 0, pendingIn: 0};
+}
+
+type TransferRow = {
+  id: number; from_user_id: number | null; to_user_id: number | null; amount: number; date: string; payment: string; note: string; status: string;
+  created_at: string; decided_at: string | null; from_name: string | null; to_name: string | null; created_name: string; decided_name: string | null;
 };
 
 /** What the page needs: who is signed in, the categories, recent project names and the latest entries the user may see. */
 async function data(env: Env, user: User) {
   const seesAll = user.access >= ACCESS.all;
-  const [categories, projects, entries] = await Promise.all([
+  const [categories, projects, entries, transfers, balanceOf, members] = await Promise.all([
     env.DB.prepare("SELECT id,name,kind FROM categories WHERE active=1 ORDER BY kind,name COLLATE NOCASE").all<{id: number; name: string; kind: string}>(),
     env.DB.prepare("SELECT project FROM entries WHERE project<>'' AND deleted_at IS NULL GROUP BY project ORDER BY MAX(id) DESC LIMIT 100").all<{project: string}>(),
     env.DB.prepare(
-      `SELECT e.id,e.kind,e.date,e.amount,e.payment,e.label,e.project,e.note,e.receipt_id,e.receipt_name,e.created_at,c.name AS category,u.name AS user
-       FROM entries e JOIN categories c ON c.id=e.category_id JOIN users u ON u.id=e.user_id
-       WHERE e.deleted_at IS NULL${seesAll ? "" : " AND e.user_id=?"} ORDER BY e.date DESC,e.id DESC LIMIT ${RECENT}`,
-    ).bind(...(seesAll ? [] : [user.id])).all<EntryRow>(),
+      `SELECT e.id,e.kind,e.date,e.amount,e.payment,e.label,e.project,e.note,e.receipt_id,e.receipt_name,e.created_at,c.name AS category,u.name AS user,b.name AS box
+       FROM entries e JOIN categories c ON c.id=e.category_id JOIN users u ON u.id=e.user_id LEFT JOIN users b ON b.id=e.box_user_id
+       WHERE e.deleted_at IS NULL${seesAll ? "" : " AND (e.user_id=? OR e.box_user_id=?)"} ORDER BY e.date DESC,e.id DESC LIMIT ${RECENT}`,
+    ).bind(...(seesAll ? [] : [user.id, user.id])).all<EntryRow>(),
+    env.DB.prepare(
+      `SELECT t.id,t.from_user_id,t.to_user_id,t.amount,t.date,t.payment,t.note,t.status,t.created_at,t.decided_at,
+        f.name AS from_name,o.name AS to_name,c.name AS created_name,d.name AS decided_name
+       FROM transfers t JOIN users c ON c.id=t.created_by LEFT JOIN users f ON f.id=t.from_user_id LEFT JOIN users o ON o.id=t.to_user_id LEFT JOIN users d ON d.id=t.decided_by
+       ${seesAll ? "" : "WHERE t.from_user_id=? OR t.to_user_id=?"} ORDER BY CASE t.status WHEN 'pending' THEN 0 ELSE 1 END,t.id DESC LIMIT ${RECENT}`,
+    ).bind(...(seesAll ? [] : [user.id, user.id])).all<TransferRow>(),
+    balances(env),
+    env.DB.prepare("SELECT id,name,color,access,active FROM users ORDER BY name COLLATE NOCASE").all<{id: number; name: string; color: string; access: number; active: number}>(),
   ]);
+  const boxes = {
+    mine: balanceOf(boxKey(user.id)),
+    general: seesAll ? balanceOf(0) : null,
+    // Every member's box, for the people who manage the general box; a box that still holds money stays listed after its owner is disabled.
+    members: seesAll ? members.results.map(m => ({id: m.id, name: m.name, color: m.color, active: m.active, ...balanceOf(m.id)}))
+      .filter(m => m.active || m.balance || m.pendingIn || m.pendingOut) : [],
+  };
   return json({
-    me: {name: user.name, color: user.color, admin: user.role === "admin"}, seesAll,
+    me: {id: user.id, name: user.name, color: user.color, admin: user.role === "admin"}, seesAll, boxes,
     categories: categories.results, projects: projects.results.map(p => p.project), entries: entries.results,
+    transfers: transfers.results.map(t => ({...t, canDecide: t.status === "pending" && canDecide(user, t)})),
   });
 }
 
-/** Records one expense or income, signed by the user who sends it. */
+/** The receiver decides on a pending transfer: the member who gets the money, or a manager of the general box. */
+const canDecide = (user: User, t: {to_user_id: number | null}) => t.to_user_id === null ? user.access >= ACCESS.all : t.to_user_id === user.id;
+
+/** A deposit from the sender's own box to the general box, or (managers) cash handed from the general box to a member. */
+async function addTransfer(request: Request, env: Env, user: User) {
+  const parsed = parseTransfer(await readJson(request));
+  if ("error" in parsed) return fail(parsed.error);
+  const t = parsed.transfer;
+  if (!t.toGeneral) {
+    if (user.access < ACCESS.all) return fail("Seuls les gestionnaires de la caisse générale peuvent remettre de l’argent.", 403);
+    const receiver = await env.DB.prepare("SELECT id FROM users WHERE id=? AND active=1 AND access>0").bind(t.userId).first();
+    if (!receiver) return fail("Cette personne n’a pas de caisse active.");
+  }
+  const now = new Date().toISOString();
+  const saved = await env.DB.prepare("INSERT INTO transfers(from_user_id,to_user_id,amount,date,payment,note,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)")
+    .bind(t.toGeneral ? user.id : null, t.toGeneral ? null : t.userId, t.amount, t.date, t.payment, t.note, user.id, now).run();
+  return json({ok: true, id: saved.meta.last_row_id});
+}
+
+/** Confirms the money was received, or refuses the transfer (it then goes back to the sender's box). Decided once. */
+async function decideTransfer(request: Request, env: Env, user: User) {
+  const body = await readJson(request);
+  const id = positiveId(body?.id);
+  if (!id || typeof body?.accept !== "boolean") return fail("Données invalides.");
+  const transfer = await env.DB.prepare("SELECT to_user_id,status FROM transfers WHERE id=?").bind(id).first<{to_user_id: number | null; status: string}>();
+  if (!transfer) return fail("Mouvement introuvable.", 404);
+  if (!canDecide(user, transfer)) return fail("Seul le destinataire peut confirmer ce mouvement.", 403);
+  const decided = await env.DB.prepare("UPDATE transfers SET status=?,decided_by=?,decided_at=? WHERE id=? AND status='pending'")
+    .bind(body.accept ? "confirmed" : "refused", user.id, new Date().toISOString(), id).run();
+  if (!decided.meta.changes) return fail("Ce mouvement a déjà été traité. Rechargez la page.", 409);
+  return json({ok: true});
+}
+
+/** Records one expense or income, signed by the user who sends it, in their own cash box or (managers) the general box. */
 async function addEntry(request: Request, env: Env, user: User) {
   const parsed = parseEntry(await readJson(request));
   if ("error" in parsed) return fail(parsed.error);
@@ -198,6 +281,7 @@ async function addEntry(request: Request, env: Env, user: User) {
   const category = await env.DB.prepare("SELECT kind FROM categories WHERE id=? AND active=1").bind(entry.categoryId).first<{kind: string}>();
   if (!category) return fail("Cette catégorie n’existe plus. Rechargez la page.");
   if (category.kind !== entry.kind) return fail(entry.kind === "expense" ? "Choisissez une catégorie de dépense." : "Choisissez une catégorie de revenu.");
+  if (entry.general && user.access < ACCESS.all) return fail("Seuls les gestionnaires peuvent utiliser la caisse générale.", 403);
   if (entry.receiptId) {
     // The receipt must be a file this user uploaded.
     const object = await env.RECEIPTS.head(`receipts/${entry.receiptId}`);
@@ -205,8 +289,8 @@ async function addEntry(request: Request, env: Env, user: User) {
   }
   const now = new Date().toISOString();
   const saved = await env.DB.prepare(
-    "INSERT INTO entries(kind,date,amount,category_id,project,payment,label,note,receipt_id,receipt_name,user_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-  ).bind(entry.kind, entry.date, entry.amount, entry.categoryId, entry.project, entry.payment, entry.label, entry.note, entry.receiptId, entry.receiptName, user.id, now, now).run();
+    "INSERT INTO entries(kind,date,amount,category_id,project,payment,box_user_id,label,note,receipt_id,receipt_name,user_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  ).bind(entry.kind, entry.date, entry.amount, entry.categoryId, entry.project, entry.payment, entry.general ? null : user.id, entry.label, entry.note, entry.receiptId, entry.receiptName, user.id, now, now).run();
   return json({ok: true, id: saved.meta.last_row_id});
 }
 

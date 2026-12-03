@@ -45,6 +45,7 @@ INSERT INTO categories(name, kind, created_at) VALUES
   ('Investisseurs','income','2026-12-03T00:00:00.000Z');
 
 -- Amounts are whole FCFA. An entry is never erased: deleted_at hides it (corrections come in step 2).
+-- box_user_id is the cash box the money went into or came out of: a person's own box, or NULL for the general box.
 CREATE TABLE entries (
   id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('expense','income')),
@@ -53,6 +54,7 @@ CREATE TABLE entries (
   category_id INTEGER NOT NULL REFERENCES categories(id),
   project TEXT NOT NULL DEFAULT '',
   payment TEXT NOT NULL,
+  box_user_id INTEGER REFERENCES users(id),
   label TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   receipt_id TEXT,
@@ -64,3 +66,25 @@ CREATE TABLE entries (
 );
 CREATE INDEX entries_date ON entries(date, id);
 CREATE INDEX entries_user ON entries(user_id, id);
+CREATE INDEX entries_box ON entries(box_user_id);
+
+-- Money handed from one box to another, e.g. a member depositing their collections into the general box.
+-- from/to NULL is the general box. The receiver confirms (or refuses) the transfer; until then it is pending:
+-- it has left the sender's box but is not yet counted in the receiver's.
+CREATE TABLE transfers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  from_user_id INTEGER REFERENCES users(id),
+  to_user_id INTEGER REFERENCES users(id),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  date TEXT NOT NULL,
+  payment TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','refused')),
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  decided_by INTEGER REFERENCES users(id),
+  decided_at TEXT,
+  CHECK (from_user_id IS NOT to_user_id)
+);
+CREATE INDEX transfers_from ON transfers(from_user_id, status);
+CREATE INDEX transfers_to ON transfers(to_user_id, status);

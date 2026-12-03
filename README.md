@@ -7,11 +7,18 @@ Adresse prévue : **https://finances.tes-home.com**.
 ## Ce que fait la version actuelle (étape 1)
 
 - **Comptes** : l’administrateur crée les comptes des membres et choisit l’accès de chacun :
-  *Pas d’accès* (par défaut), *Saisie, voit ses propres saisies*, *Saisie, voit toutes les saisies*.
+  *Pas d’accès* (par défaut), *Sa caisse* (saisit et voit ses propres opérations),
+  *Gestionnaire* (gère la caisse générale et voit tout).
   Il peut aussi changer un mot de passe ou désactiver un compte (ce qui ferme ses sessions).
 - **Saisie** : dépense ou revenu, montant en FCFA, date, catégorie, libellé, moyen de paiement
   (espèces, Flooz, T-Money, banque, chèque, autre), chantier ou projet, photo du reçu ou PDF, note.
   Chaque saisie garde le nom de la personne qui l’a faite.
+- **Caisses** : chaque personne a sa caisse, et il y a une caisse générale. Un revenu encaissé ou une dépense payée
+  par un membre entre ou sort de **sa** caisse. Le membre **dépose** ensuite l’argent à la caisse générale :
+  le dépôt sort aussitôt de sa caisse et reste « en attente » jusqu’à ce qu’un gestionnaire confirme la réception
+  (ou le refuse : l’argent revient alors dans la caisse du membre). Un gestionnaire peut aussi remettre de l’argent
+  de la caisse générale à un membre, qui confirme à son tour. Chaque mouvement garde qui l’a enregistré, qui l’a
+  confirmé et quand : on sait toujours qui a encaissé, dépensé et déposé quoi.
 - **Catégories** : Matériel solaire, Transport, Salaires, Loyer, Marketing (dépenses) ;
   Vente de packs, Installation, Investisseurs (revenus). Les membres peuvent en ajouter.
 - **Installable** sur le téléphone (icône « Finances »).

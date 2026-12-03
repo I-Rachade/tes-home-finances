@@ -25,7 +25,8 @@ async function signIn(username: string, password = PASSWORD) {
   assert.equal(response.status, 200, await response.clone().text());
   return cookieOf(response);
 }
-type Data = {categories: Array<{id: number; name: string; kind: string}>; entries: Array<Record<string, unknown>>; projects: string[]; seesAll: boolean; me: {admin: boolean}};
+type Box = {balance: number; pendingOut: number; pendingIn: number};
+type Data = {boxes: {mine: Box; general: Box | null; members: Array<Box & {id: number; name: string}>}; transfers: Array<{id: number; status: string; canDecide: boolean; amount: number; from_name: string | null; to_name: string | null; decided_name: string | null}>; categories: Array<{id: number; name: string; kind: string}>; entries: Array<Record<string, unknown>>; projects: string[]; seesAll: boolean; me: {admin: boolean}};
 const data = async (cookie: string) => await (await call(env, "/api/data", {cookie})).json() as Data;
 const category = async (cookie: string, name: string) => (await data(cookie)).categories.find(c => c.name === name)!.id;
 const save = (cookie: string, body: Record<string, unknown>) => call(env, "/api/entries", {cookie, body});
@@ -45,7 +46,7 @@ test("amounts, dates and entries are checked", () => {
   assert.equal(validEntryDate(today), true);
   const ok = parseEntry({kind: "expense", date: today, amount: "15 000", categoryId: "3", payment: "flooz", label: " Carburant ", project: "  Chantier   Agoè "});
   assert.ok("entry" in ok);
-  assert.deepEqual({...ok.entry}, {kind: "expense", date: today, amount: 15000, categoryId: 3, project: "Chantier Agoè", payment: "flooz", label: "Carburant", note: "", receiptId: null, receiptName: null});
+  assert.deepEqual({...ok.entry}, {kind: "expense", date: today, amount: 15000, categoryId: 3, general: false, project: "Chantier Agoè", payment: "flooz", label: "Carburant", note: "", receiptId: null, receiptName: null});
   assert.ok("error" in parseEntry({kind: "expense", date: today, amount: 100, categoryId: 1, payment: "toString"}));
   assert.ok("error" in parseEntry({kind: "don", date: today, amount: 100, categoryId: 1, payment: "cash"}));
 });
@@ -177,4 +178,54 @@ test("receipts: photos or PDF, linked only by their uploader, shown only to allo
   assert.equal((await call(env, "/api/receipts/" + photo.id, {cookie: admin})).status, 200);
   assert.equal((await call(env, "/api/receipts/" + photo.id)).status, 401);
   assert.equal(objects.size, 1);
+});
+
+test("cash boxes: each member has one, deposits reach the general box once confirmed, all traceable", async () => {
+  const komlaId = await addMember("komla", 1);
+  await addMember("afi", 1);
+  const komla = await signIn("komla"), afi = await signIn("afi");
+  const sales = await category(komla, "Vente de packs"), transport = await category(komla, "Transport");
+  // Komla collects 300 000 and spends 20 000: his box holds 280 000.
+  await save(komla, {kind: "income", date: today, amount: 300000, categoryId: sales, payment: "cash"});
+  await save(komla, {kind: "expense", date: today, amount: 20000, categoryId: transport, payment: "cash"});
+  // A member cannot use the general box.
+  assert.equal((await save(komla, {kind: "expense", date: today, amount: 1000, categoryId: transport, payment: "cash", box: "general"})).status, 403);
+  let k = await data(komla);
+  assert.deepEqual(k.boxes.mine, {balance: 280000, pendingOut: 0, pendingIn: 0});
+  assert.equal(k.boxes.general, null);
+  assert.deepEqual(k.boxes.members, []);
+
+  // He deposits 250 000: it leaves his box at once and waits for a manager's confirmation.
+  const transfer = (cookie: string, body: Record<string, unknown>) => call(env, "/api/transfers", {cookie, body: {date: today, payment: "cash", ...body}});
+  assert.equal((await transfer(komla, {type: "deposit", amount: "250 000"})).status, 200);
+  k = await data(komla);
+  assert.deepEqual(k.boxes.mine, {balance: 30000, pendingOut: 250000, pendingIn: 0});
+  assert.equal(k.transfers[0].canDecide, false);
+  let a = await data(admin);
+  assert.deepEqual(a.boxes.general, {balance: 0, pendingOut: 0, pendingIn: 250000});
+  assert.deepEqual(a.boxes.members.map(m => [m.name, m.balance]), [["Membre afi", 0], ["Membre komla", 30000], ["Rachade Issaka", 0]]);
+  const id = a.transfers[0].id;
+  assert.equal(a.transfers[0].canDecide, true);
+  // Another member cannot confirm it; the manager does, once.
+  assert.equal((await call(env, "/api/transfers/decide", {cookie: afi, body: {id, accept: true}})).status, 403);
+  assert.equal((await call(env, "/api/transfers/decide", {cookie: admin, body: {id, accept: true}})).status, 200);
+  assert.equal((await call(env, "/api/transfers/decide", {cookie: admin, body: {id, accept: false}})).status, 409);
+  a = await data(admin);
+  assert.deepEqual(a.boxes.general, {balance: 250000, pendingOut: 0, pendingIn: 0});
+  assert.deepEqual([a.transfers[0].status, a.transfers[0].from_name, a.transfers[0].to_name, a.transfers[0].decided_name], ["confirmed", "Membre komla", null, "Rachade Issaka"]);
+
+  // The manager spends from the general box and hands 40 000 to Afi; only Afi can confirm, and a refusal returns the money.
+  assert.equal((await save(admin, {kind: "expense", date: today, amount: 50000, categoryId: transport, payment: "cash", box: "general"})).status, 200);
+  assert.equal((await transfer(komla, {type: "handout", amount: 1000, userId: komlaId})).status, 403);
+  const afiId = (db.prepare("SELECT id FROM users WHERE username='afi'").get() as {id: number}).id;
+  assert.equal((await transfer(admin, {type: "handout", amount: 40000, userId: afiId})).status, 200);
+  const handout = (await data(afi)).transfers[0];
+  assert.equal(handout.canDecide, true);
+  assert.equal((await call(env, "/api/transfers/decide", {cookie: admin, body: {id: handout.id, accept: true}})).status, 403);
+  assert.equal((await call(env, "/api/transfers/decide", {cookie: afi, body: {id: handout.id, accept: false}})).status, 200);
+  assert.deepEqual((await data(admin)).boxes.general, {balance: 200000, pendingOut: 0, pendingIn: 0});
+  assert.equal((await data(afi)).boxes.mine.balance, 0);
+  // A member's list shows the entries and transfers of their own box only.
+  assert.equal((await data(afi)).entries.length, 0);
+  assert.equal((await data(afi)).transfers.length, 1);
 });

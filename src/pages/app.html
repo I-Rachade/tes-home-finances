@@ -74,6 +74,23 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
 .item .amt.income{color:var(--ok)}
 .empty{padding:20px;text-align:center;color:var(--muted)}
 .hidden{display:none!important}
+.boxline{display:flex;gap:8px;margin-bottom:12px}
+.boxline .b{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;min-width:0}
+.boxline .b small,.boxcard small{display:block;color:var(--muted);font-size:12px}
+.boxline .b strong{font-size:17px;white-space:nowrap}
+.boxcard{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
+.boxcard strong{font-size:22px}
+.boxcard.general{border-color:var(--accent);background:var(--accent-soft)}
+.neg{color:var(--danger)}
+.pending{font-size:13px;color:#b45309;margin-top:2px}
+.decide{background:#fff7e6;border:1px solid #f5d48a;border-radius:12px;padding:12px;margin-bottom:10px;font-size:14px;color:#5c3d00}
+[data-theme=dark] .decide{background:#33270f;border-color:#6b5420;color:#f5d48a}
+.decide .btns{display:flex;gap:8px;margin-top:8px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 14px}
+.tag{display:inline-block;font-size:12px;border-radius:999px;padding:1px 8px;background:var(--hover);color:var(--muted)}
+.tag.pending{background:#fff1d6;color:#92400e}
+.tag.refused{background:var(--danger-soft);color:var(--danger)}
+.tag.confirmed{background:var(--ok-soft);color:var(--ok)}
 .tabs button.on{background:var(--panel);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.08)}
 .item .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .item .acts .in{height:34px;width:auto;font-size:13px}
@@ -91,12 +108,15 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   <button class="out" id="logout" title="Se déconnecter">Sortir</button>
 </header>
 <main>
-  <div class="kind tabs hidden" id="tabs" role="tablist">
+  <div class="kind tabs" id="tabs" role="tablist" style="grid-template-columns:repeat(auto-fit,minmax(0,1fr))">
     <button type="button" class="on" data-view="entry">Saisie</button>
-    <button type="button" data-view="members">Membres et accès</button>
+    <button type="button" data-view="boxes">Caisses</button>
+    <button type="button" data-view="members" class="hidden">Membres</button>
   </div>
   <div id="msg" class="msg hidden" role="status" aria-live="polite"></div>
   <section id="view-entry">
+  <div class="boxline" id="boxline"></div>
+  <div id="todecide"></div>
   <form id="form" class="card" novalidate>
     <div class="kind" role="group" aria-label="Type d’opération">
       <button type="button" data-kind="expense" class="on">− Dépense</button>
@@ -116,6 +136,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
     <p style="margin:-6px 0 14px"><button type="button" class="linkbtn" id="catopen">＋ Nouvelle catégorie</button></p>
     <label class="field"><span>Libellé <small>(ex. : 10 panneaux 450 W, carburant tricycle)</small></span><input class="in" id="label" maxlength="120" autocomplete="off"></label>
     <div class="field"><span>Moyen de paiement</span><div class="chips" id="payments"></div></div>
+    <label class="field hidden" id="boxfield"><span>Caisse</span><select class="in" id="box"><option value="mine">Ma caisse</option><option value="general">Caisse générale</option></select></label>
     <label class="field"><span>Chantier ou projet <small>(facultatif)</small></span><input class="in" id="project" maxlength="80" list="projects" autocomplete="off" placeholder="ex. Chantier Agoè – famille Mensah"><datalist id="projects"></datalist></label>
     <div class="field"><span>Reçu ou facture <small>(photo ou PDF, facultatif)</small></span>
       <label class="receipt" id="receipt"><input type="file" id="file" accept="image/jpeg,image/png,image/webp,application/pdf"><span id="thumb">📷</span><span class="txt" id="receipttxt">Prendre une photo ou choisir un fichier</span><button type="button" class="linkbtn hidden" id="receiptclear">Retirer</button></label>
@@ -125,6 +146,27 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   </form>
   <h2 id="recenttitle">Mes dernières saisies</h2>
   <div class="list" id="recent"><div class="empty">Chargement…</div></div>
+  </section>
+  <section id="view-boxes" class="hidden">
+    <div id="boxcards"></div>
+    <div class="actions">
+      <button type="button" class="btn pri" data-t="deposit">Déposer à la caisse générale</button>
+      <button type="button" class="btn hidden" data-t="handout" id="handoutbtn">Remettre de l’argent à un membre</button>
+    </div>
+    <form id="tform" class="card hidden" novalidate>
+      <h2 style="margin-top:0" id="ttitle">Dépôt à la caisse générale</h2>
+      <p id="thelp" style="margin:-4px 0 14px;color:var(--muted);font-size:14px"></p>
+      <label class="field hidden" id="tuserfield"><span>Membre qui reçoit l’argent</span><select class="in" id="tuser"></select></label>
+      <label class="field"><span>Montant</span><div class="amount"><input class="in" id="tamount" inputmode="numeric" autocomplete="off" placeholder="0"><b>FCFA</b></div></label>
+      <div class="row">
+        <label class="field"><span>Date</span><input class="in" type="date" id="tdate"></label>
+        <label class="field"><span>Moyen</span><select class="in" id="tpayment"></select></label>
+      </div>
+      <label class="field"><span>Note <small>(facultatif)</small></span><input class="in" id="tnote" maxlength="1000" autocomplete="off"></label>
+      <div style="display:flex;gap:8px"><button class="btn pri" type="submit" id="tsubmit" style="flex:1">Enregistrer</button><button class="btn" type="button" id="tcancel">Annuler</button></div>
+    </form>
+    <h2>Mouvements entre caisses</h2>
+    <div class="list" id="transfers"><div class="empty">Chargement…</div></div>
   </section>
   <section id="view-members" class="hidden">
     <form id="memberform" class="card" novalidate>
@@ -192,16 +234,18 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
     if(!S.entries.length){$('recent').innerHTML='<div class="empty">Aucune saisie pour le moment.</div>';return}
     $('recent').innerHTML=S.entries.map(function(e){
       var title=e.label||e.category,sub=[frDate(e.date),e.label?e.category:'',PAYMENTS[e.payment]||'',e.project||''].filter(Boolean).join(' · ');
-      var who=S.seesAll?'<div class="s">par '+esc(e.user)+'</div>':'';
+      var who='<div class="s">'+(e.box?'Caisse de '+esc(e.box):'Caisse générale')+(S.seesAll||e.user!==S.me.name?' · saisi par '+esc(e.user):'')+'</div>';
       var rec=e.receipt_id?' · <a href="/api/receipts/'+esc(e.receipt_id)+'" target="_blank" rel="noopener">reçu</a>':'';
       return '<div class="item"><div class="main"><div class="t">'+esc(title)+'</div><div class="s">'+esc(sub)+rec+'</div>'+who+'</div><div class="amt '+e.kind+'">'+(e.kind==='expense'?'−':'+')+' '+fcfa(e.amount)+'</div></div>';
     }).join('');
   }
   function load(){
     return api('/api/data').then(function(d){
-      S.categories=d.categories;S.projects=d.projects;S.entries=d.entries;S.seesAll=d.seesAll;
+      S.categories=d.categories;S.projects=d.projects;S.entries=d.entries;S.seesAll=d.seesAll;S.me=d.me;S.boxes=d.boxes;S.transfers=d.transfers;
       $('who').innerHTML='<span>'+esc(d.me.name)+'</span><span class="av" style="background:'+esc(d.me.color)+'">'+esc(initials(d.me.name))+'</span>';
-      renderCategories();renderChantiers();renderRecent();S.admin=!!d.me.admin;$('tabs').classList.toggle('hidden',!S.admin);
+      renderCategories();renderChantiers();renderRecent();renderBoxes();S.admin=!!d.me.admin;
+      document.querySelector('[data-view=members]').classList.toggle('hidden',!S.admin);
+      $('boxfield').classList.toggle('hidden',!S.seesAll);$('handoutbtn').classList.toggle('hidden',!S.seesAll);
     }).catch(function(err){show(err.message,'err');$('recent').innerHTML='<div class="empty">Liste indisponible.</div>'});
   }
 
@@ -271,7 +315,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
       if(file){S.uploaded=file;S.file=null}
       var r=S.uploaded||null;
       return api('/api/entries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-        kind:S.kind,date:date,amount:amount,categoryId:category,project:$('project').value,payment:S.payment,
+        kind:S.kind,date:date,amount:amount,categoryId:category,project:$('project').value,payment:S.payment,box:S.seesAll?$('box').value:'mine',
         label:$('label').value,note:$('note').value,receiptId:r?r.id:null,receiptName:r?r.name:null,
       })});
     }).then(function(){
@@ -282,8 +326,65 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   });
 
 
+  /* ---------- cash boxes ---------- */
+  function money(n){return '<span class="'+(n<0?'neg':'')+'">'+(n<0?'− ':'')+fcfa(Math.abs(n))+'</span>'}
+  function pendingText(b){
+    var t=[];if(b.pendingOut)t.push(fcfa(b.pendingOut)+' déposé, en attente de confirmation');if(b.pendingIn)t.push(fcfa(b.pendingIn)+' à confirmer');
+    return t.length?'<div class="pending">'+t.join(' · ')+'</div>':'';
+  }
+  function renderBoxes(){
+    var b=S.boxes;
+    $('boxline').innerHTML='<div class="b"><small>Ma caisse</small><strong>'+money(b.mine.balance)+'</strong></div>'+
+      (b.general?'<div class="b"><small>Caisse générale</small><strong>'+money(b.general.balance)+'</strong></div>':'');
+    var todo=S.transfers.filter(function(t){return t.canDecide});
+    var dec=function(t){
+      var what=t.from_user_id===null?esc(t.created_name)+' vous remet '+fcfa(t.amount)+' de la caisse générale':esc(t.from_name)+' a déposé '+fcfa(t.amount)+' à la caisse générale';
+      return '<div class="decide" data-id="'+t.id+'"><b>À confirmer :</b> '+what+' ('+esc(PAYMENTS[t.payment]||'')+', '+frDate(t.date)+')'+(t.note?' — '+esc(t.note):'')+
+        '<div class="btns"><button type="button" class="btn pri sm" data-ok="1">Confirmer la réception</button><button type="button" class="btn sm" data-ok="0">Refuser</button></div></div>';
+    };
+    $('todecide').innerHTML=todo.map(dec).join('');
+    var cards='<div class="boxcard"><small>Ma caisse</small><strong>'+money(b.mine.balance)+'</strong>'+pendingText(b.mine)+'</div>';
+    if(b.general)cards+='<div class="boxcard general"><small>Caisse générale</small><strong>'+money(b.general.balance)+'</strong>'+pendingText(b.general)+'</div>';
+    if(b.members.length)cards+='<h2>Caisse de chaque membre</h2><div class="list" style="margin-bottom:14px">'+b.members.map(function(m){
+      return '<div class="item"><span class="av" style="background:'+esc(m.color)+'">'+esc(initials(m.name))+'</span><div class="main"><div class="t">'+esc(m.name)+(m.active?'':' · désactivé')+'</div>'+pendingText(m)+'</div><div class="amt">'+money(m.balance)+'</div></div>';
+    }).join('')+'</div>';
+    $('boxcards').innerHTML=todo.map(dec).join('')+cards;
+    $('transfers').innerHTML=S.transfers.map(function(t){
+      var title=t.from_user_id===null?'Remise à '+esc(t.to_name):t.to_user_id===null?'Dépôt de '+esc(t.from_name):esc(t.from_name)+' → '+esc(t.to_name);
+      var status=t.status==='pending'?'<span class="tag pending">en attente de confirmation</span>':t.status==='refused'?'<span class="tag refused">refusé par '+esc(t.decided_name)+'</span>':'<span class="tag confirmed">reçu par '+esc(t.decided_name)+'</span>';
+      return '<div class="item"><div class="main"><div class="t">'+title+'</div><div class="s">'+frDate(t.date)+' · '+esc(PAYMENTS[t.payment]||'')+' · enregistré par '+esc(t.created_name)+(t.note?' · '+esc(t.note):'')+'</div><div style="margin-top:4px">'+status+'</div></div><div class="amt">'+fcfa(t.amount)+'</div></div>';
+    }).join('')||'<div class="empty">Aucun mouvement pour le moment.</div>';
+    $('tuser').innerHTML=b.members.filter(function(m){return m.active&&m.id!==S.me.id}).map(function(m){return '<option value="'+m.id+'">'+esc(m.name)+'</option>'}).join('');
+  }
+  function decide(e){
+    var btn=e.target.closest('button[data-ok]');if(!btn)return;
+    var id=Number(btn.closest('.decide').getAttribute('data-id')),ok=btn.getAttribute('data-ok')==='1';btn.disabled=true;
+    api('/api/transfers/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id,accept:ok})})
+      .then(function(){show(ok?'✓ Réception confirmée.':'Mouvement refusé : l’argent revient dans la caisse de l’expéditeur.','ok');return load()})
+      .catch(function(err){show(err.message,'err');btn.disabled=false});
+  }
+  $('todecide').addEventListener('click',decide);$('boxcards').addEventListener('click',decide);
+  $('tpayment').innerHTML=Object.keys(PAYMENTS).map(function(k){return '<option value="'+k+'">'+PAYMENTS[k]+'</option>'}).join('');
+  document.querySelector('#view-boxes .actions').addEventListener('click',function(e){
+    var b=e.target.closest('button[data-t]');if(!b)return;S.ttype=b.getAttribute('data-t');
+    var dep=S.ttype==='deposit';
+    $('ttitle').textContent=dep?'Dépôt à la caisse générale':'Remettre de l’argent à un membre';
+    $('thelp').textContent=dep?'L’argent sort de votre caisse. Il entre dans la caisse générale quand un gestionnaire confirme la réception.':'L’argent sort de la caisse générale. Il entre dans la caisse du membre quand il confirme la réception.';
+    $('tuserfield').classList.toggle('hidden',dep);$('tform').classList.remove('hidden');$('tdate').value=today();$('tamount').focus();hideMsg();
+  });
+  $('tcancel').addEventListener('click',function(){$('tform').classList.add('hidden')});
+  $('tamount').addEventListener('input',function(){var d=this.value.replace(/\D/g,'').replace(/^0+/,'').slice(0,10);this.value=d.replace(/\B(?=(\d{3})+(?!\d))/g,' ')});
+  $('tform').addEventListener('submit',function(e){
+    e.preventDefault();var btn=$('tsubmit'),amount=$('tamount').value.replace(/\D/g,'');
+    if(!amount){show('Indiquez le montant.','err');return}
+    btn.disabled=true;
+    api('/api/transfers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:S.ttype,amount:amount,date:$('tdate').value,payment:$('tpayment').value,note:$('tnote').value,userId:$('tuser').value})})
+      .then(function(){show('✓ '+(S.ttype==='deposit'?'Dépôt':'Remise')+' de '+fcfa(Number(amount))+' enregistré, en attente de confirmation.','ok');$('tform').reset();$('tform').classList.add('hidden');return load()})
+      .catch(function(err){show(err.message,'err')}).then(function(){btn.disabled=false});
+  });
+
   /* ---------- members (administrator) ---------- */
-  var ACCESS=['Pas d’accès','Saisie, voit ses propres saisies','Saisie, voit toutes les saisies'];
+  var ACCESS=['Pas d’accès','Sa caisse : saisit et voit ses propres opérations','Gestionnaire : caisse générale, voit tout'];
   var COLORS=['#0f7a55','#7b68ee','#ec4899','#ef4444','#f97316','#f59e0b','#14b8a6','#06b6d4','#3b82f6','#64748b'];
   function options(selected){return ACCESS.map(function(l,i){return '<option value="'+i+'"'+(i===selected?' selected':'')+'>'+l+'</option>'}).join('')}
   $('newaccess').innerHTML=options(1);
@@ -337,7 +438,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   $('tabs').addEventListener('click',function(e){
     var b=e.target.closest('button');if(!b)return;var v=b.getAttribute('data-view');
     Array.prototype.forEach.call(this.children,function(x){x.classList.toggle('on',x===b)});
-    $('view-entry').classList.toggle('hidden',v!=='entry');$('view-members').classList.toggle('hidden',v!=='members');hideMsg();
+    ['entry','boxes','members'].forEach(function(x){$('view-'+x).classList.toggle('hidden',v!==x)});hideMsg();
     if(v==='members')loadUsers();
   });
 
