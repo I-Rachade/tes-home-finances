@@ -44,6 +44,34 @@ INSERT INTO categories(name, kind, created_at) VALUES
   ('Installation','income','2026-12-03T00:00:00.000Z'),
   ('Investisseurs','income','2026-12-03T00:00:00.000Z');
 
+-- Customers and their quotes (devis). What a customer owes on a quote is its amount minus the income entries linked to it.
+CREATE TABLE clients (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  place TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX clients_name ON clients(name COLLATE NOCASE);
+
+CREATE TABLE quotes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  client_id INTEGER NOT NULL REFERENCES clients(id),
+  reference TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  date TEXT NOT NULL,
+  due_date TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','cancelled')),
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX quotes_reference ON quotes(reference COLLATE NOCASE);
+CREATE INDEX quotes_client ON quotes(client_id);
+
 -- Amounts are whole FCFA. An entry is never erased: deleted_at hides it (corrections come in step 2).
 -- box_user_id is the cash box the money went into or came out of: a person's own box, or NULL for the general box.
 CREATE TABLE entries (
@@ -55,6 +83,7 @@ CREATE TABLE entries (
   project TEXT NOT NULL DEFAULT '',
   payment TEXT NOT NULL,
   box_user_id INTEGER REFERENCES users(id),
+  quote_id INTEGER REFERENCES quotes(id),
   label TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   receipt_id TEXT,
@@ -67,6 +96,7 @@ CREATE TABLE entries (
 CREATE INDEX entries_date ON entries(date, id);
 CREATE INDEX entries_user ON entries(user_id, id);
 CREATE INDEX entries_box ON entries(box_user_id);
+CREATE INDEX entries_quote ON entries(quote_id);
 
 -- Money handed from one box to another, e.g. a member depositing their collections into the general box.
 -- from/to NULL is the general box. The receiver confirms (or refuses) the transfer; until then it is pending:

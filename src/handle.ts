@@ -2,8 +2,8 @@
 import type {Env} from "./env.ts";
 import {allowAttempt, currentUser, endSessions, login, logout, openSession, passwordRecord, recordFailure, sameText, type User} from "./auth.ts";
 import {
-  ACCESS, COLORS, RECEIPT_MAX_BYTES, RECEIPT_TYPES, clean, normalizeUsername, parseCategory, parseEntry, passwordProblem,
-  parseTransfer, positiveId, validAccess, validColor, validUsername, validUuid,
+  ACCESS, COLORS, formatFcfa, RECEIPT_MAX_BYTES, RECEIPT_TYPES, clean, normalizeUsername, parseCategory, parseEntry, passwordProblem,
+  parseClient, parseQuote, parseTransfer, positiveId, validAccess, validColor, validUsername, validUuid,
 } from "./rules.ts";
 
 /** The HTML pages, passed in by the entry point (tests pass placeholders). */
@@ -74,6 +74,10 @@ export async function handle(request: Request, env: Env, pages: Pages): Promise<
     if (path === "/api/data" && method === "GET") return data(env, user);
     if (path === "/api/entries" && method === "POST") return addEntry(request, env, user);
     if (path === "/api/categories" && method === "POST") return addCategory(request, env, user);
+    if (path === "/api/clients" && method === "GET") return listClients(env);
+    if (path === "/api/clients" && method === "POST") return saveClient(request, env, user);
+    if (path === "/api/quotes" && method === "POST") return addQuote(request, env, user);
+    if (path === "/api/quotes/cancel" && method === "POST") return cancelQuote(request, env, user);
     if (path === "/api/transfers" && method === "POST") return addTransfer(request, env, user);
     if (path === "/api/transfers/decide" && method === "POST") return decideTransfer(request, env, user);
     if (path === "/api/receipts" && method === "POST") return uploadReceipt(request, env, user);
@@ -171,7 +175,7 @@ async function saveUser(request: Request, env: Env, admin: User) {
 
 type EntryRow = {
   id: number; kind: string; date: string; amount: number; payment: string; label: string; project: string; note: string;
-  receipt_id: string | null; receipt_name: string | null; created_at: string; category: string; user: string; box: string | null;
+  receipt_id: string | null; receipt_name: string | null; created_at: string; category: string; user: string; box: string | null; quote_ref: string | null; client: string | null;
 };
 
 /** Key of a cash box in the balances: the owner's id, or 0 for the general box. */
@@ -213,8 +217,9 @@ async function data(env: Env, user: User) {
     env.DB.prepare("SELECT id,name,kind FROM categories WHERE active=1 ORDER BY kind,name COLLATE NOCASE").all<{id: number; name: string; kind: string}>(),
     env.DB.prepare("SELECT project FROM entries WHERE project<>'' AND deleted_at IS NULL GROUP BY project ORDER BY MAX(id) DESC LIMIT 100").all<{project: string}>(),
     env.DB.prepare(
-      `SELECT e.id,e.kind,e.date,e.amount,e.payment,e.label,e.project,e.note,e.receipt_id,e.receipt_name,e.created_at,c.name AS category,u.name AS user,b.name AS box
+      `SELECT e.id,e.kind,e.date,e.amount,e.payment,e.label,e.project,e.note,e.receipt_id,e.receipt_name,e.created_at,c.name AS category,u.name AS user,b.name AS box,q.reference AS quote_ref,k.name AS client
        FROM entries e JOIN categories c ON c.id=e.category_id JOIN users u ON u.id=e.user_id LEFT JOIN users b ON b.id=e.box_user_id
+       LEFT JOIN quotes q ON q.id=e.quote_id LEFT JOIN clients k ON k.id=q.client_id
        WHERE e.deleted_at IS NULL${seesAll ? "" : " AND (e.user_id=? OR e.box_user_id=?)"} ORDER BY e.date DESC,e.id DESC LIMIT ${RECENT}`,
     ).bind(...(seesAll ? [] : [user.id, user.id])).all<EntryRow>(),
     env.DB.prepare(
@@ -282,6 +287,12 @@ async function addEntry(request: Request, env: Env, user: User) {
   if (!category) return fail("Cette catégorie n’existe plus. Rechargez la page.");
   if (category.kind !== entry.kind) return fail(entry.kind === "expense" ? "Choisissez une catégorie de dépense." : "Choisissez une catégorie de revenu.");
   if (entry.general && user.access < ACCESS.all) return fail("Seuls les gestionnaires peuvent utiliser la caisse générale.", 403);
+  if (entry.quoteId) {
+    // A customer payment: the quote must be open and the payment cannot exceed what is still owed.
+    const quote = await quoteDue(env, entry.quoteId);
+    if (!quote || quote.status !== "open") return fail("Ce devis n’existe pas ou a été annulé.");
+    if (entry.amount > quote.due) return fail(`Le client ne doit plus que ${formatFcfa(quote.due)} sur ce devis.`);
+  }
   if (entry.receiptId) {
     // The receipt must be a file this user uploaded.
     const object = await env.RECEIPTS.head(`receipts/${entry.receiptId}`);
@@ -289,8 +300,8 @@ async function addEntry(request: Request, env: Env, user: User) {
   }
   const now = new Date().toISOString();
   const saved = await env.DB.prepare(
-    "INSERT INTO entries(kind,date,amount,category_id,project,payment,box_user_id,label,note,receipt_id,receipt_name,user_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-  ).bind(entry.kind, entry.date, entry.amount, entry.categoryId, entry.project, entry.payment, entry.general ? null : user.id, entry.label, entry.note, entry.receiptId, entry.receiptName, user.id, now, now).run();
+    "INSERT INTO entries(kind,date,amount,category_id,project,payment,box_user_id,quote_id,label,note,receipt_id,receipt_name,user_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  ).bind(entry.kind, entry.date, entry.amount, entry.categoryId, entry.project, entry.payment, entry.general ? null : user.id, entry.quoteId, entry.label, entry.note, entry.receiptId, entry.receiptName, user.id, now, now).run();
   return json({ok: true, id: saved.meta.last_row_id});
 }
 
@@ -347,4 +358,71 @@ async function readReceipt(env: Env, user: User, id: string) {
     "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(object.customMetadata?.name || "recu")}`,
     "content-security-policy": mime === "application/pdf" ? "default-src 'none'; object-src 'self'" : "sandbox; default-src 'none'; img-src 'self'",
   }});
+}
+
+/* ---------- customers and quotes ---------- */
+
+const PAID = "SELECT COALESCE(SUM(amount),0) FROM entries WHERE quote_id=q.id AND kind='income' AND deleted_at IS NULL";
+
+/** A quote with what has been paid on it and what is still owed. */
+async function quoteDue(env: Env, id: number) {
+  const row = await env.DB.prepare(`SELECT q.amount,q.status,(${PAID}) AS paid FROM quotes q WHERE q.id=?`).bind(id).first<{amount: number; status: string; paid: number}>();
+  return row ? {...row, due: Math.max(0, row.amount - row.paid)} : null;
+}
+
+type QuoteRow = {id: number; client_id: number; reference: string; title: string; amount: number; date: string; due_date: string | null; status: string; paid: number; created_name: string};
+
+/** Every customer with their quotes, what was paid and what they still owe (cancelled quotes owe nothing). */
+async function listClients(env: Env) {
+  const [clients, quotes] = await Promise.all([
+    env.DB.prepare("SELECT c.id,c.name,c.phone,c.place,c.note,c.created_at,u.name AS created_name FROM clients c JOIN users u ON u.id=c.created_by ORDER BY c.name COLLATE NOCASE")
+      .all<{id: number; name: string; phone: string; place: string; note: string; created_at: string; created_name: string}>(),
+    env.DB.prepare(`SELECT q.id,q.client_id,q.reference,q.title,q.amount,q.date,q.due_date,q.status,(${PAID}) AS paid,u.name AS created_name
+      FROM quotes q JOIN users u ON u.id=q.created_by ORDER BY q.date DESC,q.id DESC`).all<QuoteRow>(),
+  ]);
+  const byClient = new Map<number, Array<QuoteRow & {due: number}>>();
+  for (const q of quotes.results) {
+    const list = byClient.get(q.client_id) ?? byClient.set(q.client_id, []).get(q.client_id)!;
+    list.push({...q, due: q.status === "open" ? Math.max(0, q.amount - q.paid) : 0});
+  }
+  return json({clients: clients.results.map(c => {
+    const list = byClient.get(c.id) ?? [];
+    return {...c, quotes: list, due: list.reduce((sum, q) => sum + q.due, 0), paid: list.reduce((sum, q) => sum + q.paid, 0)};
+  })});
+}
+
+/** Adds a customer, or updates one (id). */
+async function saveClient(request: Request, env: Env, user: User) {
+  const body = await readJson(request);
+  const parsed = parseClient(body);
+  if ("error" in parsed) return fail(parsed.error);
+  const c = parsed.client, now = new Date().toISOString(), id = positiveId(body?.id);
+  if (id) {
+    const updated = await env.DB.prepare("UPDATE clients SET name=?,phone=?,place=?,note=?,updated_at=? WHERE id=?").bind(c.name, c.phone, c.place, c.note, now, id).run();
+    return updated.meta.changes ? json({ok: true, id}) : fail("Client introuvable.", 404);
+  }
+  const created = await env.DB.prepare("INSERT INTO clients(name,phone,place,note,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?)")
+    .bind(c.name, c.phone, c.place, c.note, user.id, now, now).run();
+  return json({ok: true, id: created.meta.last_row_id});
+}
+
+/** Adds a quote to a customer; its amount is what the customer owes until payments are recorded against it. */
+async function addQuote(request: Request, env: Env, user: User) {
+  const parsed = parseQuote(await readJson(request));
+  if ("error" in parsed) return fail(parsed.error);
+  const q = parsed.quote;
+  if (!await env.DB.prepare("SELECT id FROM clients WHERE id=?").bind(q.clientId).first()) return fail("Client introuvable.", 404);
+  if (await env.DB.prepare("SELECT id FROM quotes WHERE reference=? COLLATE NOCASE").bind(q.reference).first()) return fail("Ce numéro de devis existe déjà.", 409);
+  const created = await env.DB.prepare("INSERT INTO quotes(client_id,reference,title,amount,date,due_date,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)")
+    .bind(q.clientId, q.reference, q.title, q.amount, q.date, q.dueDate, user.id, new Date().toISOString()).run();
+  return json({ok: true, id: created.meta.last_row_id});
+}
+
+/** Cancels a quote the customer will not pay (managers only); payments already recorded stay. */
+async function cancelQuote(request: Request, env: Env, user: User) {
+  if (user.access < ACCESS.all) return fail("Seuls les gestionnaires peuvent annuler un devis.", 403);
+  const id = positiveId((await readJson(request))?.id);
+  if (!id) return fail("Données invalides.");
+  const done = await env.DB.prepare("UPDATE quotes SET status='cancelled' WHERE id=? AND status='open'").bind(id).run();
+  return done.meta.changes ? json({ok: true}) : fail("Devis introuvable ou déjà annulé.", 404);
 }

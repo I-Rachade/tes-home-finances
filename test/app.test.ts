@@ -46,7 +46,7 @@ test("amounts, dates and entries are checked", () => {
   assert.equal(validEntryDate(today), true);
   const ok = parseEntry({kind: "expense", date: today, amount: "15 000", categoryId: "3", payment: "flooz", label: " Carburant ", project: "  Chantier   Agoè "});
   assert.ok("entry" in ok);
-  assert.deepEqual({...ok.entry}, {kind: "expense", date: today, amount: 15000, categoryId: 3, general: false, project: "Chantier Agoè", payment: "flooz", label: "Carburant", note: "", receiptId: null, receiptName: null});
+  assert.deepEqual({...ok.entry}, {kind: "expense", date: today, amount: 15000, categoryId: 3, general: false, quoteId: null, project: "Chantier Agoè", payment: "flooz", label: "Carburant", note: "", receiptId: null, receiptName: null});
   assert.ok("error" in parseEntry({kind: "expense", date: today, amount: 100, categoryId: 1, payment: "toString"}));
   assert.ok("error" in parseEntry({kind: "don", date: today, amount: 100, categoryId: 1, payment: "cash"}));
 });
@@ -228,4 +228,42 @@ test("cash boxes: each member has one, deposits reach the general box once confi
   // A member's list shows the entries and transfers of their own box only.
   assert.equal((await data(afi)).entries.length, 0);
   assert.equal((await data(afi)).transfers.length, 1);
+});
+
+test("customers: quotes, payments linked to a quote and what remains owed", async () => {
+  await addMember("komla", 1);
+  const komla = await signIn("komla");
+  const client = await call(env, "/api/clients", {cookie: komla, body: {name: "  Famille   Mensah ", phone: "+228 90 00 00 00", place: "Agoè"}});
+  assert.equal(client.status, 200);
+  const clientId = (await client.json() as {id: number}).id;
+  const quote = (body: Record<string, unknown>) => call(env, "/api/quotes", {cookie: komla, body: {clientId, date: today, ...body}});
+  const q1 = (await (await quote({reference: "D-2026-014", title: "Kit solaire 3 kW", amount: "1 500 000"})).json() as {id: number}).id;
+  assert.equal((await quote({reference: "d-2026-014", amount: 1000})).status, 409);
+  assert.equal((await quote({reference: "D-2026-015", amount: 0})).status, 400);
+  const q2 = (await (await quote({reference: "D-2026-015", amount: 200000})).json() as {id: number}).id;
+
+  const sales = await category(komla, "Vente de packs");
+  const pay = (amount: number, quoteId: number) => save(komla, {kind: "income", date: today, amount, categoryId: sales, payment: "flooz", quoteId});
+  assert.equal((await pay(500000, q1)).status, 200);
+  assert.match(await errorOf(await pay(1200000, q1)), /ne doit plus que 1 000 000 FCFA/);
+  assert.equal((await pay(1000000, q1)).status, 200);
+  // The payment also lands in Komla's cash box.
+  assert.equal((await data(komla)).boxes.mine.balance, 1500000);
+  assert.equal((await data(komla)).entries[0].quote_ref, "D-2026-014");
+
+  type Clients = {clients: Array<{name: string; due: number; paid: number; quotes: Array<{reference: string; due: number; paid: number; status: string}>}>};
+  let list = await (await call(env, "/api/clients", {cookie: komla})).json() as Clients;
+  assert.equal(list.clients[0].name, "Famille Mensah");
+  assert.equal(list.clients[0].due, 200000);
+  assert.deepEqual(list.clients[0].quotes.map(q => [q.reference, q.paid, q.due]), [["D-2026-015", 0, 200000], ["D-2026-014", 1500000, 0]]);
+
+  // Only a manager cancels a quote; a cancelled quote owes nothing and takes no payment.
+  assert.equal((await call(env, "/api/quotes/cancel", {cookie: komla, body: {id: q2}})).status, 403);
+  assert.equal((await call(env, "/api/quotes/cancel", {cookie: admin, body: {id: q2}})).status, 200);
+  assert.equal((await pay(1000, q2)).status, 400);
+  list = await (await call(env, "/api/clients", {cookie: admin})).json() as Clients;
+  assert.equal(list.clients[0].due, 0);
+  // Members without access see no customers.
+  await addMember("afi", 0);
+  assert.equal((await call(env, "/api/clients", {cookie: await signIn("afi")})).status, 403);
 });

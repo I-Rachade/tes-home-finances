@@ -19,6 +19,10 @@ Adresse prévue : **https://finances.tes-home.com**.
   (ou le refuse : l’argent revient alors dans la caisse du membre). Un gestionnaire peut aussi remettre de l’argent
   de la caisse générale à un membre, qui confirme à son tour. Chaque mouvement garde qui l’a enregistré, qui l’a
   confirmé et quand : on sait toujours qui a encaissé, dépensé et déposé quoi.
+- **Clients et dettes** : fiche client (nom, téléphone, lieu), avec ses devis (numéro, objet, montant, date, échéance).
+  Un revenu peut être lié à un devis : c’est un paiement du client. Pour chaque devis, l’application montre ce qui est
+  payé et le reste à payer, et pour tous les clients le total qu’ils doivent. Un paiement ne peut pas dépasser le reste dû.
+  Seul un gestionnaire peut annuler un devis (le client ne le doit plus).
 - **Catégories** : Matériel solaire, Transport, Salaires, Loyer, Marketing (dépenses) ;
   Vente de packs, Installation, Investisseurs (revenus). Les membres peuvent en ajouter.
 - **Installable** sur le téléphone (icône « Finances »).

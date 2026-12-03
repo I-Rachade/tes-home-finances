@@ -35,7 +35,7 @@ export const PASSWORD_MAX = 128;
 export const COLORS = ["#0f7a55", "#7b68ee", "#ec4899", "#ef4444", "#f97316", "#f59e0b", "#14b8a6", "#06b6d4", "#3b82f6", "#64748b"];
 
 export type EntryInput = {
-  kind: EntryKind; date: string; amount: number; categoryId: number; project: string; general: boolean;
+  kind: EntryKind; date: string; amount: number; categoryId: number; project: string; general: boolean; quoteId: number | null;
   payment: string; label: string; note: string; receiptId: string | null; receiptName: string | null;
 };
 
@@ -95,6 +95,7 @@ export function parseEntry(input: unknown, today = new Date()): {entry: EntryInp
   const categoryId = positiveId(raw.categoryId);
   if (categoryId === null) return {error: "Choisissez une catégorie."};
   if (typeof raw.payment !== "string" || !Object.hasOwn(PAYMENTS, raw.payment)) return {error: "Choisissez le moyen de paiement."};
+  if (raw.kind === "income" && !empty(raw.quoteId) && positiveId(raw.quoteId) === null) return {error: "Devis invalide."};
   let receiptId: string | null = null, receiptName: string | null = null;
   if (!empty(raw.receiptId)) {
     if (!validUuid(raw.receiptId)) return {error: "Reçu invalide. Ajoutez la photo à nouveau."};
@@ -102,7 +103,7 @@ export function parseEntry(input: unknown, today = new Date()): {entry: EntryInp
     receiptName = clean(raw.receiptName, 200) || "reçu";
   }
   return {entry: {
-    kind: raw.kind, date: raw.date as string, amount, categoryId, general: raw.box === "general", project: clean(raw.project, PROJECT_MAX).replace(/\s+/g, " "),
+    kind: raw.kind, date: raw.date as string, amount, categoryId, general: raw.box === "general", quoteId: raw.kind === "income" && !empty(raw.quoteId) ? positiveId(raw.quoteId) : null, project: clean(raw.project, PROJECT_MAX).replace(/\s+/g, " "),
     payment: raw.payment, label: clean(raw.label, LABEL_MAX), note: clean(raw.note, NOTE_MAX), receiptId, receiptName,
   }};
 }
@@ -123,6 +124,37 @@ export function parseTransfer(input: unknown, today = new Date()): {transfer: Tr
   const userId = raw.type === "handout" ? positiveId(raw.userId) : null;
   if (raw.type === "handout" && userId === null) return {error: "Choisissez la personne qui reçoit l’argent."};
   return {transfer: {toGeneral: raw.type === "deposit", userId, amount, date: raw.date as string, payment: raw.payment, note: clean(raw.note, NOTE_MAX)}};
+}
+
+export type ClientInput = {name: string; phone: string; place: string; note: string};
+
+/** Checks a customer. Returns the cleaned fields, or a French error message. */
+export function parseClient(input: unknown): {client: ClientInput} | {error: string} {
+  const raw = isObject(input) ? input : {};
+  const name = clean(raw.name, 100).replace(/\s+/g, " ");
+  if (name.length < 2) return {error: "Indiquez le nom du client."};
+  const phone = clean(raw.phone, 40).replace(/[^\d+ ]/g, "").replace(/\s+/g, " ").trim();
+  return {client: {name, phone, place: clean(raw.place, 100), note: clean(raw.note, NOTE_MAX)}};
+}
+
+export type QuoteInput = {clientId: number; reference: string; title: string; amount: number; date: string; dueDate: string | null};
+
+/** Checks a quote (devis): the customer, its reference (e.g. D-2026-014), total amount and dates. */
+export function parseQuote(input: unknown, today = new Date()): {quote: QuoteInput} | {error: string} {
+  const raw = isObject(input) ? input : {};
+  const clientId = positiveId(raw.clientId);
+  if (clientId === null) return {error: "Choisissez le client."};
+  const reference = clean(raw.reference, 40).replace(/\s+/g, " ");
+  if (!reference) return {error: "Indiquez le numéro du devis."};
+  const amount = parseAmount(raw.amount);
+  if (amount === null) return {error: "Montant du devis invalide."};
+  if (!validEntryDate(raw.date, today)) return {error: "Date du devis invalide."};
+  let dueDate: string | null = null;
+  if (!empty(raw.dueDate)) {
+    if (typeof raw.dueDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.dueDate) || raw.dueDate < (raw.date as string)) return {error: "Date d’échéance invalide."};
+    dueDate = raw.dueDate;
+  }
+  return {quote: {clientId, reference, title: clean(raw.title, 200), amount, date: raw.date as string, dueDate}};
 }
 
 /** Checks a new category. Returns the cleaned name and kind, or a French error message. */

@@ -90,6 +90,12 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
 .tag{display:inline-block;font-size:12px;border-radius:999px;padding:1px 8px;background:var(--hover);color:var(--muted)}
 .tag.pending{background:#fff1d6;color:#92400e}
 .tag.refused{background:var(--danger-soft);color:var(--danger)}
+.quotes{margin-top:10px;display:grid;gap:8px}
+.quote{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg)}
+.qform{margin-top:10px;border-top:1px solid var(--line);padding-top:12px}
+.client{cursor:pointer;flex-wrap:wrap}
+.client .detail{flex-basis:100%}
+.client .amt{font-size:14px}
 .tag.confirmed{background:var(--ok-soft);color:var(--ok)}
 .tabs button.on{background:var(--panel);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.08)}
 .item .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
@@ -111,6 +117,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   <div class="kind tabs" id="tabs" role="tablist" style="grid-template-columns:repeat(auto-fit,minmax(0,1fr))">
     <button type="button" class="on" data-view="entry">Saisie</button>
     <button type="button" data-view="boxes">Caisses</button>
+    <button type="button" data-view="clients">Clients</button>
     <button type="button" data-view="members" class="hidden">Membres</button>
   </div>
   <div id="msg" class="msg hidden" role="status" aria-live="polite"></div>
@@ -136,6 +143,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
     <p style="margin:-6px 0 14px"><button type="button" class="linkbtn" id="catopen">＋ Nouvelle catégorie</button></p>
     <label class="field"><span>Libellé <small>(ex. : 10 panneaux 450 W, carburant tricycle)</small></span><input class="in" id="label" maxlength="120" autocomplete="off"></label>
     <div class="field"><span>Moyen de paiement</span><div class="chips" id="payments"></div></div>
+    <label class="field hidden" id="quotefield"><span>Paiement d’un devis client <small>(facultatif)</small></span><select class="in" id="quote"></select></label>
     <label class="field hidden" id="boxfield"><span>Caisse</span><select class="in" id="box"><option value="mine">Ma caisse</option><option value="general">Caisse générale</option></select></label>
     <label class="field"><span>Chantier ou projet <small>(facultatif)</small></span><input class="in" id="project" maxlength="80" list="projects" autocomplete="off" placeholder="ex. Chantier Agoè – famille Mensah"><datalist id="projects"></datalist></label>
     <div class="field"><span>Reçu ou facture <small>(photo ou PDF, facultatif)</small></span>
@@ -168,6 +176,21 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
     <h2>Mouvements entre caisses</h2>
     <div class="list" id="transfers"><div class="empty">Chargement…</div></div>
   </section>
+  <section id="view-clients" class="hidden">
+    <div class="boxcard" id="ctotal"></div>
+    <div style="display:flex;gap:8px;margin-bottom:12px"><input class="in" id="csearch" placeholder="Rechercher un client ou un devis" autocomplete="off"><button type="button" class="btn pri" id="cnew" style="height:44px">＋ Client</button></div>
+    <form id="cform" class="card hidden" novalidate style="margin-bottom:12px">
+      <h2 style="margin-top:0">Nouveau client</h2>
+      <label class="field"><span>Nom</span><input class="in" name="name" maxlength="100" autocomplete="off" placeholder="ex. Famille Mensah"></label>
+      <div class="row">
+        <label class="field"><span>Téléphone</span><input class="in" name="phone" maxlength="40" inputmode="tel" autocomplete="off" placeholder="+228 …"></label>
+        <label class="field"><span>Lieu</span><input class="in" name="place" maxlength="100" autocomplete="off" placeholder="ex. Agoè"></label>
+      </div>
+      <label class="field"><span>Note <small>(facultatif)</small></span><input class="in" name="note" maxlength="1000" autocomplete="off"></label>
+      <button class="btn pri submit">Ajouter le client</button>
+    </form>
+    <div class="list" id="clients"><div class="empty">Chargement…</div></div>
+  </section>
   <section id="view-members" class="hidden">
     <form id="memberform" class="card" novalidate>
       <h2 style="margin-top:0">Ajouter un membre</h2>
@@ -195,7 +218,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
   document.documentElement.setAttribute('data-theme',lsGet('finances_theme')||(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'')||'light');
   function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
-  function fcfa(n){return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g,' ')+' FCFA'}
+  function fcfa(n){return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g,'\u00a0')+'\u00a0FCFA'}
   function today(){var d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return d.toISOString().slice(0,10)}
   function frDate(iso){var p=iso.split('-');return p[2]+'/'+p[1]+'/'+p[0]}
   function initials(name){return String(name||'?').split(/\s+/).filter(Boolean).slice(0,2).map(function(w){return w[0].toUpperCase()}).join('')}
@@ -216,7 +239,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   function renderKind(){
     Array.prototype.forEach.call(document.querySelectorAll('#form .kind button'),function(b){b.classList.toggle('on',b.getAttribute('data-kind')===S.kind)});
     $('submit').textContent=S.kind==='expense'?'Enregistrer la dépense':'Enregistrer le revenu';
-    renderCategories();
+    renderCategories();renderQuoteSelect();
   }
   function renderCategories(selected){
     var sel=$('category'),keep=selected||sel.value,list=S.categories.filter(function(c){return c.kind===S.kind});
@@ -233,7 +256,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
     $('recenttitle').textContent=S.seesAll?'Dernières saisies de l’équipe':'Mes dernières saisies';
     if(!S.entries.length){$('recent').innerHTML='<div class="empty">Aucune saisie pour le moment.</div>';return}
     $('recent').innerHTML=S.entries.map(function(e){
-      var title=e.label||e.category,sub=[frDate(e.date),e.label?e.category:'',PAYMENTS[e.payment]||'',e.project||''].filter(Boolean).join(' · ');
+      var title=e.label||e.category,sub=[frDate(e.date),e.label?e.category:'',PAYMENTS[e.payment]||'',e.quote_ref?'devis '+e.quote_ref+' ('+e.client+')':'',e.project||''].filter(Boolean).join(' · ');
       var who='<div class="s">'+(e.box?'Caisse de '+esc(e.box):'Caisse générale')+(S.seesAll||e.user!==S.me.name?' · saisi par '+esc(e.user):'')+'</div>';
       var rec=e.receipt_id?' · <a href="/api/receipts/'+esc(e.receipt_id)+'" target="_blank" rel="noopener">reçu</a>':'';
       return '<div class="item"><div class="main"><div class="t">'+esc(title)+'</div><div class="s">'+esc(sub)+rec+'</div>'+who+'</div><div class="amt '+e.kind+'">'+(e.kind==='expense'?'−':'+')+' '+fcfa(e.amount)+'</div></div>';
@@ -315,16 +338,87 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
       if(file){S.uploaded=file;S.file=null}
       var r=S.uploaded||null;
       return api('/api/entries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-        kind:S.kind,date:date,amount:amount,categoryId:category,project:$('project').value,payment:S.payment,box:S.seesAll?$('box').value:'mine',
+        kind:S.kind,date:date,amount:amount,categoryId:category,project:$('project').value,payment:S.payment,box:S.seesAll?$('box').value:'mine',quoteId:S.kind==='income'?$('quote').value||null:null,
         label:$('label').value,note:$('note').value,receiptId:r?r.id:null,receiptName:r?r.name:null,
       })});
     }).then(function(){
       show('✓ '+(S.kind==='expense'?'Dépense':'Revenu')+' enregistré'+(S.kind==='expense'?'e':'')+' : '+fcfa(Number(amount)),'ok');
-      $('amount').value='';$('label').value='';$('note').value='';$('project').value='';$('file').value='';setFile(null);S.uploaded=null;
-      load();
+      $('amount').value='';$('label').value='';$('note').value='';$('project').value='';$('quote').value='';$('file').value='';setFile(null);S.uploaded=null;
+      load();loadClients();
     }).catch(function(err){show(err.message,'err')}).then(function(){S.saving=false;btn.disabled=false;renderKind()});
   });
 
+
+  /* ---------- customers and quotes ---------- */
+  function loadClients(){
+    return api('/api/clients').then(function(d){S.clients=d.clients;renderClients();renderQuoteSelect()}).catch(function(err){show(err.message,'err')});
+  }
+  function renderQuoteSelect(keep){
+    var sel=$('quote'),cur=keep||sel.value,opts=[];
+    (S.clients||[]).forEach(function(c){c.quotes.forEach(function(q){if(q.status==='open'&&q.due>0)opts.push('<option value="'+q.id+'">'+esc(q.reference+' · '+c.name+' · reste '+fcfa(q.due))+'</option>')})});
+    sel.innerHTML='<option value="">Aucun</option>'+opts.join('');
+    if(cur&&sel.querySelector('option[value="'+cur+'"]'))sel.value=cur;
+    $('quotefield').classList.toggle('hidden',S.kind!=='income'||!opts.length);
+  }
+  function renderClients(){
+    var q=($('csearch').value||'').trim().toLowerCase(),list=S.clients||[];
+    var total=list.reduce(function(s,c){return s+c.due},0);
+    $('ctotal').innerHTML='<small>Total que les clients doivent</small><strong>'+fcfa(total)+'</strong>';
+    var shown=list.filter(function(c){return !q||(c.name+' '+c.phone+' '+c.place+' '+c.quotes.map(function(x){return x.reference}).join(' ')).toLowerCase().indexOf(q)>=0});
+    $('clients').innerHTML=shown.map(function(c){
+      var open=S.openClient===c.id;
+      var h='<div class="item client" data-id="'+c.id+'"><div class="main"><div class="t">'+esc(c.name)+'</div><div class="s">'+esc([c.phone,c.place].filter(Boolean).join(' · ')||'—')+' · '+c.quotes.length+' devis</div></div>'+
+        '<div class="amt '+(c.due?'expense':'income')+'">'+(c.due?'doit '+fcfa(c.due):'à jour')+'</div>';
+      if(open){h+='<div class="detail">';
+        h+=(c.note?'<div class="s" style="margin-top:6px">'+esc(c.note)+'</div>':'')+'<div class="quotes">'+(c.quotes.map(function(x){
+          var st=x.status==='cancelled'?'<span class="tag refused">annulé</span>':x.due===0?'<span class="tag confirmed">payé</span>':'<span class="tag pending">reste '+fcfa(x.due)+'</span>';
+          return '<div class="quote" data-q="'+x.id+'"><div class="qt"><b>'+esc(x.reference)+'</b>'+(x.title?' · '+esc(x.title):'')+'</div>'+
+            '<div class="s">Devis du '+frDate(x.date)+(x.due_date?' · échéance '+frDate(x.due_date):'')+' · '+fcfa(x.amount)+' · payé '+fcfa(x.paid)+' · par '+esc(x.created_name)+'</div><div style="margin-top:4px">'+st+'</div>'+
+            (x.status==='open'&&x.due>0?'<div class="acts"><button type="button" class="btn sm pri" data-a="pay">Enregistrer un paiement</button>'+(S.seesAll?'<button type="button" class="btn sm" data-a="cancel">Annuler le devis</button>':'')+'</div>':'')+'</div>';
+        }).join('')||'<div class="s">Aucun devis.</div>')+'</div>';
+        h+=S.quoteFor===c.id?'<form class="qform" novalidate><div class="row"><label class="field"><span>N° du devis</span><input class="in" name="reference" maxlength="40" placeholder="D-2026-014"></label><label class="field"><span>Montant total</span><input class="in" name="amount" inputmode="numeric" placeholder="0 FCFA"></label></div>'+
+          '<label class="field"><span>Objet <small>(facultatif)</small></span><input class="in" name="title" maxlength="200" placeholder="Kit solaire 3 kW, installation comprise"></label>'+
+          '<div class="row"><label class="field"><span>Date du devis</span><input class="in" type="date" name="date" value="'+today()+'"></label><label class="field"><span>Échéance <small>(facultatif)</small></span><input class="in" type="date" name="dueDate"></label></div>'+
+          '<div style="display:flex;gap:8px"><button class="btn pri" style="flex:1">Ajouter le devis</button><button type="button" class="btn" data-a="qcancel">Annuler</button></div></form>'
+          :'<div class="acts"><button type="button" class="btn sm" data-a="newquote">＋ Nouveau devis</button></div>';
+      }
+      h+=(open?'</div>':'')+'</div>';
+      return h;
+    }).join('')||'<div class="empty">'+(list.length?'Aucun client trouvé.':'Aucun client pour le moment.')+'</div>';
+  }
+  $('csearch').addEventListener('input',renderClients);
+  $('cnew').addEventListener('click',function(){$('cform').classList.toggle('hidden');if(!$('cform').classList.contains('hidden'))$('cform').name.focus()});
+  $('cform').addEventListener('submit',function(e){
+    e.preventDefault();var f=this,btn=f.querySelector('button');btn.disabled=true;hideMsg();
+    api('/api/clients',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:f.name.value,phone:f.phone.value,place:f.place.value,note:f.note.value})})
+      .then(function(d){show('✓ Client ajouté. Ajoutez maintenant son devis.','ok');S.openClient=d.id;S.quoteFor=d.id;f.reset();f.classList.add('hidden');return loadClients()})
+      .catch(function(err){show(err.message,'err')}).then(function(){btn.disabled=false});
+  });
+  $('clients').addEventListener('click',function(e){
+    var item=e.target.closest('.client');if(!item)return;var id=Number(item.getAttribute('data-id')),b=e.target.closest('button');
+    if(e.target.closest('form')&&!(b&&b.getAttribute('data-a')==='qcancel'))return;
+    if(!b){if(e.target.closest('.quotes'))return;S.openClient=S.openClient===id?null:id;S.quoteFor=null;renderClients();return}
+    var a=b.getAttribute('data-a'),qel=b.closest('.quote'),qid=qel&&Number(qel.getAttribute('data-q'));
+    if(a==='newquote'){S.quoteFor=id;renderClients()}
+    else if(a==='qcancel'){S.quoteFor=null;renderClients()}
+    else if(a==='pay'){
+      var client=S.clients.find(function(c){return c.id===id}),quote=client.quotes.find(function(x){return x.id===qid});
+      document.querySelector('#tabs [data-view=entry]').click();
+      S.kind='income';renderKind();renderQuoteSelect(String(qid));
+      var cat=S.categories.find(function(c){return c.kind==='income'&&/vente/i.test(c.name)});if(cat)$('category').value=String(cat.id);
+      $('amount').value=String(quote.due).replace(/\B(?=(\d{3})+(?!\d))/g,' ');$('label').value='Paiement '+quote.reference+' – '+client.name;
+      show('Paiement du devis '+quote.reference+' : vérifiez le montant reçu, puis enregistrez.','ok');
+    }
+    else if(a==='cancel'){b.disabled=true;
+      api('/api/quotes/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:qid})})
+        .then(function(){show('Devis annulé : le client ne le doit plus.','ok');return loadClients()}).catch(function(err){show(err.message,'err');b.disabled=false})}
+  });
+  $('clients').addEventListener('submit',function(e){
+    e.preventDefault();var f=e.target,btn=f.querySelector('button');btn.disabled=true;hideMsg();
+    api('/api/quotes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clientId:S.quoteFor,reference:f.reference.value,title:f.title.value,amount:f.amount.value,date:f.date.value,dueDate:f.dueDate.value})})
+      .then(function(){show('✓ Devis ajouté.','ok');S.quoteFor=null;return loadClients()})
+      .catch(function(err){show(err.message,'err');btn.disabled=false});
+  });
 
   /* ---------- cash boxes ---------- */
   function money(n){return '<span class="'+(n<0?'neg':'')+'">'+(n<0?'− ':'')+fcfa(Math.abs(n))+'</span>'}
@@ -438,14 +532,15 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   $('tabs').addEventListener('click',function(e){
     var b=e.target.closest('button');if(!b)return;var v=b.getAttribute('data-view');
     Array.prototype.forEach.call(this.children,function(x){x.classList.toggle('on',x===b)});
-    ['entry','boxes','members'].forEach(function(x){$('view-'+x).classList.toggle('hidden',v!==x)});hideMsg();
+    ['entry','boxes','clients','members'].forEach(function(x){$('view-'+x).classList.toggle('hidden',v!==x)});hideMsg();
     if(v==='members')loadUsers();
+    if(v==='clients')loadClients();
   });
 
   $('logout').addEventListener('click',function(){fetch('/api/logout',{method:'POST',credentials:'same-origin'}).then(function(){location.reload()},function(){location.reload()})});
   $('date').value=today();
   var p=lsGet('finances_payment');if(p&&PAYMENTS[p])S.payment=p;
-  renderPayments();renderKind();load();
+  renderPayments();renderKind();load();loadClients();
 })();
 </script>
 </body>
