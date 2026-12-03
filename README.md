@@ -37,12 +37,8 @@ Le premier compte administrateur ne peut être créé qu’avec le code secret `
 
 ## Mise en ligne sur Cloudflare (une seule fois)
 
-1. Créer la base et le bucket (compte Cloudflare de TES-HOME) :
-   ```sh
-   npx wrangler d1 create tes-home-finances
-   npx wrangler r2 bucket create tes-home-finances-recus
-   ```
-   Recopier l’identifiant affiché pour la base dans `wrangler.jsonc` (`database_id`).
+1. La base D1 `tes-home-finances` et le bucket R2 `tes-home-finances-recus` existent déjà (créés le 3 décembre 2026)
+   et sont déclarés dans `wrangler.jsonc`.
 2. Dans Cloudflare → Workers & Pages → **Créer** → **Importer un dépôt** : choisir `tes-home-finances`.
    - Commande de build : *(vide)*
    - Commande de déploiement : `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy`

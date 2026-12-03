@@ -11,8 +11,7 @@
     {
       "binding": "DB",
       "database_name": "tes-home-finances",
-      // Replace with the id shown by: npx wrangler d1 create tes-home-finances
-      "database_id": "00000000-0000-4000-8000-000000000000",
+      "database_id": "fa2efd8a-01ca-4776-b7ff-0a5a470f3e76",
       "migrations_dir": "migrations"
     }
   ],
