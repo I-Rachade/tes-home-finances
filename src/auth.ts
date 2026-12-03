@@ -15,7 +15,7 @@ const hex = (data: Uint8Array) => Array.from(data, byte => byte.toString(16).pad
 const randomHex = (bytes: number) => hex(crypto.getRandomValues(new Uint8Array(bytes)));
 export const digest = async (value: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value))));
 
-export type User = {id: number; username: string; name: string; color: string; role: "admin" | "member"; access: number};
+export type User = {id: number; username: string; name: string; color: string; role: "admin" | "member"};
 
 export async function hashPassword(password: string, salt: string) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
@@ -48,7 +48,7 @@ export async function currentUser(env: Env, request: Request): Promise<User | nu
   const token = cookieToken(request);
   if (!token) return null;
   return await env.DB.prepare(
-    "SELECT u.id,u.username,u.name,u.color,u.role,u.access FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1",
+    "SELECT u.id,u.username,u.name,u.color,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1",
   ).bind(await digest(token), Date.now()).first<User>();
 }
 

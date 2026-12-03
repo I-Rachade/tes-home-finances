@@ -103,13 +103,21 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
 .btn.sm{height:34px;padding:0 10px;font-size:13px;font-weight:500}
 .pw{margin-top:8px;font-size:13px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .pw code{background:var(--hover);padding:6px 8px;border-radius:8px;font-size:14px}
-@media (max-width:420px){.row{grid-template-columns:1fr}}
+.top{border-top:4px solid var(--proj,var(--accent))}
+.projsel{height:34px;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:0 8px;font-weight:700;font-size:15px;max-width:46vw;min-width:0}
+.projtag{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.access{display:grid;gap:6px;margin-top:8px}
+.access label{display:flex;align-items:center;gap:8px;font-size:13px}
+.access label>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.access select{height:34px;width:46%;flex:none;min-width:0;font-size:13px}
+@media (max-width:420px){.row{grid-template-columns:1fr}.top h1{display:none}}
 </style>
 </head>
 <body>
 <header class="top">
   <img class="logo" src="/icon-192.png" alt="">
   <h1>Finances</h1>
+  <select class="projsel" id="projsel" aria-label="Projet" title="Changer de projet"></select>
   <div class="who" id="who"></div>
   <button class="out" id="logout" title="Se déconnecter">Sortir</button>
 </header>
@@ -145,7 +153,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
     <div class="field"><span>Moyen de paiement</span><div class="chips" id="payments"></div></div>
     <label class="field hidden" id="quotefield"><span>Paiement d’un devis client <small>(facultatif)</small></span><select class="in" id="quote"></select></label>
     <label class="field hidden" id="boxfield"><span>Caisse</span><select class="in" id="box"><option value="mine">Ma caisse</option><option value="general">Caisse générale</option></select></label>
-    <label class="field"><span>Chantier ou projet <small>(facultatif)</small></span><input class="in" id="project" maxlength="80" list="projects" autocomplete="off" placeholder="ex. Chantier Agoè – famille Mensah"><datalist id="projects"></datalist></label>
+    <label class="field"><span>Chantier ou référence <small>(facultatif)</small></span><input class="in" id="project" maxlength="80" list="sites" autocomplete="off" placeholder="ex. Chantier Agoè – famille Mensah"><datalist id="sites"></datalist></label>
     <div class="field"><span>Reçu ou facture <small>(photo ou PDF, facultatif)</small></span>
       <label class="receipt" id="receipt"><input type="file" id="file" accept="image/jpeg,image/png,image/webp,application/pdf"><span id="thumb">📷</span><span class="txt" id="receipttxt">Prendre une photo ou choisir un fichier</span><button type="button" class="linkbtn hidden" id="receiptclear">Retirer</button></label>
     </div>
@@ -200,18 +208,23 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
       </div>
       <label class="field"><span>Mot de passe <small>(10 caractères minimum, à transmettre au membre)</small></span>
         <div style="display:flex;gap:6px"><input class="in" name="password" maxlength="128" autocomplete="new-password" required><button type="button" class="btn" id="gen">Générer</button></div></label>
-      <label class="field"><span>Accès</span><select class="in" name="access" id="newaccess"></select></label>
+      <div class="field"><span>Accès par projet <small>(Sa caisse : saisit et voit ses opérations. Gestionnaire : caisse générale, voit tout le projet.)</small></span><div class="access" id="newaccess"></div></div>
       <button class="btn pri submit" type="submit">Créer le compte</button>
     </form>
-    <h2>Comptes</h2>
+    <h2>Comptes et accès aux projets</h2>
     <div class="list" id="users"><div class="empty">Chargement…</div></div>
+    <h2>Projets</h2>
+    <div class="list" id="projlist"><div class="empty">Chargement…</div></div>
+    <form id="projform" class="card" novalidate style="margin-top:12px">
+      <div style="display:flex;gap:8px"><input class="in" name="name" maxlength="60" autocomplete="off" placeholder="Nom du nouveau projet"><button class="btn pri" type="submit" style="height:44px">Ajouter</button></div>
+    </form>
   </section>
 </main>
 <script>
 (function(){
   'use strict';
   var PAYMENTS={cash:'Espèces',flooz:'Flooz',tmoney:'T-Money',bank:'Banque / virement',cheque:'Chèque',other:'Autre'};
-  var S={kind:'expense',payment:'cash',categories:[],projects:[],entries:[],seesAll:false,file:null,saving:false};
+  var S={kind:'expense',payment:'cash',categories:[],sites:[],projects:[],project:null,entries:[],seesAll:false,file:null,saving:false};
   var $=function(id){return document.getElementById(id)};
   var form=$('form'),msgBox=$('msg');
   function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
@@ -226,9 +239,12 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   function hideMsg(){msgBox.className='msg hidden'}
   function api(url,options){
     options=options||{};options.credentials='same-origin';
+    // Every call works on the project chosen at the top.
+    options.headers=options.headers||{};if(S.project)options.headers['X-Project']=String(S.project.id);
     return fetch(url,options).then(function(r){
       return r.json().catch(function(){return {}}).then(function(body){
         if(r.status===401){window.location.reload();throw Error('Session expirée.')}
+        if(r.status===403&&/accès à ce projet/.test(body.error||'')){S.project=null;lsSet('finances_project','');loadProjects()}
         if(!r.ok)throw Error(body.error||'Erreur, réessayez.');
         return body;
       });
@@ -249,11 +265,11 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   function renderPayments(){
     $('payments').innerHTML=Object.keys(PAYMENTS).map(function(k){return '<button type="button" class="chip'+(k===S.payment?' on':'')+'" data-p="'+k+'">'+PAYMENTS[k]+'</button>'}).join('');
   }
-  function renderChantiers(){/* project suggestions */
-    $('projects').innerHTML=S.projects.map(function(p){return '<option value="'+esc(p)+'">'}).join('');
+  function renderChantiers(){/* site suggestions of the project */
+    $('sites').innerHTML=S.sites.map(function(p){return '<option value="'+esc(p)+'">'}).join('');
   }
   function renderRecent(){
-    $('recenttitle').textContent=S.seesAll?'Dernières saisies de l’équipe':'Mes dernières saisies';
+    $('recenttitle').textContent=(S.seesAll?'Dernières saisies de l’équipe':'Mes dernières saisies')+' · '+S.project.name;
     if(!S.entries.length){$('recent').innerHTML='<div class="empty">Aucune saisie pour le moment.</div>';return}
     $('recent').innerHTML=S.entries.map(function(e){
       var title=e.label||e.category,sub=[frDate(e.date),e.label?e.category:'',PAYMENTS[e.payment]||'',e.quote_ref?'devis '+e.quote_ref+' ('+e.client+')':'',e.project||''].filter(Boolean).join(' · ');
@@ -263,14 +279,42 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
     }).join('');
   }
   function load(){
+    var project=S.project;
     return api('/api/data').then(function(d){
-      S.categories=d.categories;S.projects=d.projects;S.entries=d.entries;S.seesAll=d.seesAll;S.me=d.me;S.boxes=d.boxes;S.transfers=d.transfers;
-      $('who').innerHTML='<span>'+esc(d.me.name)+'</span><span class="av" style="background:'+esc(d.me.color)+'">'+esc(initials(d.me.name))+'</span>';
-      renderCategories();renderChantiers();renderRecent();renderBoxes();S.admin=!!d.me.admin;
-      document.querySelector('[data-view=members]').classList.toggle('hidden',!S.admin);
+      if(S.project!==project)return;// the user switched project meanwhile
+      S.categories=d.categories;S.sites=d.sites;S.entries=d.entries;S.seesAll=d.seesAll;S.me=d.me;S.boxes=d.boxes;S.transfers=d.transfers;
+      renderCategories();renderChantiers();renderRecent();renderBoxes();
       $('boxfield').classList.toggle('hidden',!S.seesAll);$('handoutbtn').classList.toggle('hidden',!S.seesAll);
     }).catch(function(err){show(err.message,'err');$('recent').innerHTML='<div class="empty">Liste indisponible.</div>'});
   }
+
+  /* ---------- projects ---------- */
+  // The projects the user may open; the last one used is reopened.
+  function loadProjects(){
+    return api('/api/projects').then(function(d){
+      S.me=d.me;S.admin=!!d.me.admin;S.projects=d.projects;
+      $('who').innerHTML='<span>'+esc(d.me.name)+'</span><span class="av" style="background:'+esc(d.me.color)+'">'+esc(initials(d.me.name))+'</span>';
+      document.querySelector('[data-view=members]').classList.toggle('hidden',!S.admin);
+      var keep=S.project?S.project.id:Number(lsGet('finances_project'));
+      var found=S.projects.find(function(p){return p.id===keep})||S.projects[0];
+      $('projsel').innerHTML=S.projects.map(function(p){return '<option value="'+p.id+'">'+esc(p.name)+'</option>'}).join('');
+      $('projsel').classList.toggle('hidden',S.projects.length<2);
+      setProject(found);
+    }).catch(function(err){show(err.message,'err')});
+  }
+  function setProject(p){
+    var changed=!S.project||S.project.id!==p.id;
+    S.project=p;lsSet('finances_project',String(p.id));$('projsel').value=String(p.id);
+    document.documentElement.style.setProperty('--proj',p.color);
+    document.title=p.name+' — Finances';
+    if(S.projects.length<2)document.querySelector('.top h1').textContent=p.name;
+    if(changed){S.clients=[];S.openClient=null;S.quoteFor=null;$('quote').value='';$('tform').classList.add('hidden');$('cform').classList.add('hidden')}
+    load();loadClients();
+  }
+  $('projsel').addEventListener('change',function(){
+    var p=S.projects.find(function(x){return String(x.id)===$('projsel').value});
+    if(p){hideMsg();setProject(p);show('Projet '+p.name+' : les saisies vont dans ce projet.','ok')}
+  });
 
   // Amount: digits only, grouped by thousands while typing.
   $('amount').addEventListener('input',function(){
@@ -342,7 +386,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
         label:$('label').value,note:$('note').value,receiptId:r?r.id:null,receiptName:r?r.name:null,
       })});
     }).then(function(){
-      show('✓ '+(S.kind==='expense'?'Dépense':'Revenu')+' enregistré'+(S.kind==='expense'?'e':'')+' : '+fcfa(Number(amount)),'ok');
+      show('✓ '+(S.kind==='expense'?'Dépense':'Revenu')+' enregistré'+(S.kind==='expense'?'e':'')+' dans '+S.project.name+' : '+fcfa(Number(amount)),'ok');
       $('amount').value='';$('label').value='';$('note').value='';$('project').value='';$('quote').value='';$('file').value='';setFile(null);S.uploaded=null;
       load();loadClients();
     }).catch(function(err){show(err.message,'err')}).then(function(){S.saving=false;btn.disabled=false;renderKind()});
@@ -448,7 +492,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
       var status=t.status==='pending'?'<span class="tag pending">en attente de confirmation</span>':t.status==='refused'?'<span class="tag refused">refusé par '+esc(t.decided_name)+'</span>':'<span class="tag confirmed">reçu par '+esc(t.decided_name)+'</span>';
       return '<div class="item"><div class="main"><div class="t">'+title+'</div><div class="s">'+frDate(t.date)+' · '+esc(PAYMENTS[t.payment]||'')+' · enregistré par '+esc(t.created_name)+(t.note?' · '+esc(t.note):'')+'</div><div style="margin-top:4px">'+status+'</div></div><div class="amt">'+fcfa(t.amount)+'</div></div>';
     }).join('')||'<div class="empty">Aucun mouvement pour le moment.</div>';
-    $('tuser').innerHTML=b.members.filter(function(m){return m.active&&m.id!==S.me.id}).map(function(m){return '<option value="'+m.id+'">'+esc(m.name)+'</option>'}).join('');
+    $('tuser').innerHTML=b.members.filter(function(m){return m.canReceive&&m.id!==S.me.id}).map(function(m){return '<option value="'+m.id+'">'+esc(m.name)+'</option>'}).join('');
   }
   function decide(e){
     var btn=e.target.closest('button[data-ok]');if(!btn)return;
@@ -478,15 +522,24 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   });
 
   /* ---------- members (administrator) ---------- */
-  var ACCESS=['Pas d’accès','Sa caisse : saisit et voit ses propres opérations','Gestionnaire : caisse générale, voit tout'];
+  var ACCESS=['Pas d’accès','Sa caisse','Gestionnaire'];
   var COLORS=['#0f7a55','#7b68ee','#ec4899','#ef4444','#f97316','#f59e0b','#14b8a6','#06b6d4','#3b82f6','#64748b'];
   function options(selected){return ACCESS.map(function(l,i){return '<option value="'+i+'"'+(i===selected?' selected':'')+'>'+l+'</option>'}).join('')}
-  $('newaccess').innerHTML=options(1);
+  // One access select per project; data-p is the project id.
+  function accessSelects(user){
+    return (S.allProjects||[]).filter(function(p){return p.active||(user&&user.projects[p.id])}).map(function(p){
+      var current=user?(user.projects[p.id]||0):0;
+      return '<label><span><i class="projtag" style="background:'+esc(p.color)+'"></i>'+esc(p.name)+(p.active?'':' (archivé)')+'</span><select class="in" data-a="access" data-p="'+p.id+'">'+options(current)+'</select></label>';
+    }).join('');
+  }
   function genPassword(){var a='abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789',b=crypto.getRandomValues(new Uint8Array(12)),out='';for(var i=0;i<12;i++){if(i&&i%4===0)out+='-';out+=a[b[i]%a.length]}return out}
   function lastLogin(iso){return iso?new Date(iso).toLocaleString('fr-FR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'jamais connecté'}
   function postUser(payload){return api('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})}
   function loadUsers(){
-    return api('/api/users').then(function(d){S.users=d.users;renderUsers()}).catch(function(err){show(err.message,'err')});
+    return api('/api/users').then(function(d){
+      S.users=d.users;S.allProjects=d.projects;renderUsers();renderProjects();
+      if(!$('newaccess').children.length)$('newaccess').innerHTML=accessSelects(null);
+    }).catch(function(err){show(err.message,'err')});
   }
   function renderUsers(){
     $('users').innerHTML=S.users.map(function(u){
@@ -494,8 +547,8 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
       return '<div class="item" data-id="'+u.id+'"><span class="av" style="background:'+esc(u.color)+';opacity:'+(u.active?1:.4)+'">'+esc(initials(u.name))+'</span><div class="main">'+
         '<div class="t">'+esc(u.name)+(admin?' · administrateur':'')+(u.active?'':' · désactivé')+'</div>'+
         '<div class="s">'+esc(u.username)+' · '+esc(lastLogin(u.last_login_at))+'</div>'+
-        '<div class="acts">'+(admin?'<span class="s">Accès complet</span>':'<select class="in" data-a="access">'+options(u.access)+'</select>')+
-        '<button type="button" class="btn sm" data-a="pw">Nouveau mot de passe</button>'+
+        (admin?'<div class="s" style="margin-top:6px">Administrateur : tous les projets, accès complet</div>':'<div class="access">'+accessSelects(u)+'</div>')+
+        '<div class="acts"><button type="button" class="btn sm" data-a="pw">Nouveau mot de passe</button>'+
         (admin?'':'<button type="button" class="btn sm" data-a="active">'+(u.active?'Désactiver':'Réactiver')+'</button>')+'</div>'+
         (S.pw&&S.pw.id===u.id?'<div class="pw">Nouveau mot de passe : <code>'+esc(S.pw.password)+'</code><button type="button" class="btn sm pri" data-a="pwsave">Enregistrer</button><button type="button" class="btn sm" data-a="pwcancel">Annuler</button></div>':'')+
         '</div></div>';
@@ -504,8 +557,9 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   $('users').addEventListener('change',function(e){
     var el=e.target;if(el.getAttribute('data-a')!=='access')return;
     var u=S.users.find(function(x){return String(x.id)===el.closest('.item').getAttribute('data-id')});
-    postUser({action:'save',id:u.id,name:u.name,username:u.username,color:u.color,access:Number(el.value)})
-      .then(function(){show('✓ Accès de '+u.name+' : '+ACCESS[Number(el.value)].toLowerCase()+'.','ok');return loadUsers()})
+    var p=S.allProjects.find(function(x){return String(x.id)===el.getAttribute('data-p')});
+    postUser({action:'access',id:u.id,projectId:p.id,access:Number(el.value)})
+      .then(function(){show('✓ '+u.name+' · '+p.name+' : '+ACCESS[Number(el.value)].toLowerCase()+'.','ok');return loadUsers()})
       .catch(function(err){show(err.message,'err');renderUsers()});
   });
   $('users').addEventListener('click',function(e){
@@ -523,11 +577,41 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   $('gen').addEventListener('click',function(){$('memberform').password.value=genPassword()});
   $('memberform').addEventListener('submit',function(e){
     e.preventDefault();var f=this,btn=f.querySelector('.submit');btn.disabled=true;hideMsg();
-    var payload={action:'save',name:f.name.value,username:f.username.value.trim().toLowerCase(),password:f.password.value,access:Number(f.access.value),color:COLORS[(S.users||[]).length%COLORS.length]};
+    var projects={};Array.prototype.forEach.call($('newaccess').querySelectorAll('select'),function(sel){if(Number(sel.value))projects[sel.getAttribute('data-p')]=Number(sel.value)});
+    var payload={action:'save',name:f.name.value,username:f.username.value.trim().toLowerCase(),password:f.password.value,projects:projects,color:COLORS[(S.users||[]).length%COLORS.length]};
     postUser(payload).then(function(){
       show('✓ Compte créé. Transmettez à '+payload.name+' l’identifiant « '+payload.username+' » et le mot de passe « '+payload.password+' ».','ok');
-      f.reset();$('newaccess').value='1';return loadUsers();
+      f.reset();$('newaccess').innerHTML=accessSelects(null);return loadUsers();
     }).catch(function(err){show(err.message,'err')}).then(function(){btn.disabled=false});
+  });
+  function postProject(payload){return api('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})}
+  function renderProjects(){
+    $('projlist').innerHTML=(S.allProjects||[]).map(function(p){
+      var count=S.users.filter(function(u){return u.role!=='admin'&&u.projects[p.id]}).length;
+      return '<div class="item" data-id="'+p.id+'"><span class="av" style="background:'+esc(p.color)+';opacity:'+(p.active?1:.4)+'"></span><div class="main">'+
+        (S.rename===p.id?'<div style="display:flex;gap:6px"><input class="in" data-a="name" maxlength="60" value="'+esc(p.name)+'" style="height:34px"><button type="button" class="btn sm pri" data-a="rsave">OK</button><button type="button" class="btn sm" data-a="rcancel">Annuler</button></div>'
+          :'<div class="t">'+esc(p.name)+(p.active?'':' · archivé')+'</div>')+
+        '<div class="s">'+count+' membre'+(count>1?'s':'')+'</div>'+
+        '<div class="acts"><button type="button" class="btn sm" data-a="rename">Renommer</button><button type="button" class="btn sm" data-a="pactive">'+(p.active?'Archiver':'Réactiver')+'</button></div></div></div>';
+    }).join('')||'<div class="empty">Aucun projet.</div>';
+  }
+  $('projlist').addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b)return;
+    var p=S.allProjects.find(function(x){return String(x.id)===b.closest('.item').getAttribute('data-id')}),a=b.getAttribute('data-a');
+    if(a==='rename'){S.rename=p.id;renderProjects();var i=$('projlist').querySelector('[data-a=name]');i.focus();i.select()}
+    else if(a==='rcancel'){S.rename=null;renderProjects()}
+    else if(a==='rsave'){b.disabled=true;var name=$('projlist').querySelector('[data-a=name]').value;
+      postProject({action:'save',id:p.id,name:name,color:p.color}).then(function(){S.rename=null;show('✓ Projet renommé.','ok');return Promise.all([loadUsers(),loadProjects()])})
+        .catch(function(err){show(err.message,'err');b.disabled=false})}
+    else if(a==='pactive'){b.disabled=true;
+      postProject({action:'active',id:p.id,active:!p.active}).then(function(){show(p.active?'✓ '+p.name+' est archivé : ses données restent, plus personne ne peut l’ouvrir.':'✓ '+p.name+' est de nouveau ouvert.','ok');return Promise.all([loadUsers(),loadProjects()])})
+        .catch(function(err){show(err.message,'err');b.disabled=false})}
+  });
+  $('projform').addEventListener('submit',function(e){
+    e.preventDefault();var f=this,btn=f.querySelector('button');btn.disabled=true;hideMsg();
+    postProject({action:'save',name:f.name.value,color:COLORS[(S.allProjects||[]).length%COLORS.length]})
+      .then(function(){show('✓ Projet ajouté. Donnez maintenant l’accès aux membres concernés.','ok');f.reset();$('newaccess').innerHTML='';return Promise.all([loadUsers(),loadProjects()])})
+      .catch(function(err){show(err.message,'err')}).then(function(){btn.disabled=false});
   });
   $('tabs').addEventListener('click',function(e){
     var b=e.target.closest('button');if(!b)return;var v=b.getAttribute('data-view');
@@ -540,7 +624,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   $('logout').addEventListener('click',function(){fetch('/api/logout',{method:'POST',credentials:'same-origin'}).then(function(){location.reload()},function(){location.reload()})});
   $('date').value=today();
   var p=lsGet('finances_payment');if(p&&PAYMENTS[p])S.payment=p;
-  renderPayments();renderKind();load();loadClients();
+  renderPayments();renderKind();loadProjects();
 })();
 </script>
 </body>

@@ -6,12 +6,15 @@ Adresse prévue : **https://finances.tes-home.com**.
 
 ## Ce que fait la version actuelle (étape 1)
 
-- **Comptes** : l’administrateur crée les comptes des membres et choisit l’accès de chacun :
-  *Pas d’accès* (par défaut), *Sa caisse* (saisit et voit ses propres opérations),
-  *Gestionnaire* (gère la caisse générale et voit tout).
+- **Projets** : TES-HOME, Zedeka, GreenInvert et Point de recharge (l’administrateur peut en ajouter, les renommer
+  ou les archiver). On choisit le projet en haut de l’écran : saisies, caisses, clients et devis sont propres à
+  chaque projet, et chaque projet a sa caisse générale. L’application rouvre le dernier projet utilisé.
+- **Comptes** : l’administrateur crée les comptes des membres et choisit, **projet par projet**, l’accès de chacun :
+  *Pas d’accès* (par défaut), *Sa caisse* (saisit et voit ses propres opérations dans ce projet),
+  *Gestionnaire* (gère la caisse générale du projet et voit tout le projet). L’administrateur a accès à tous les projets.
   Il peut aussi changer un mot de passe ou désactiver un compte (ce qui ferme ses sessions).
 - **Saisie** : dépense ou revenu, montant en FCFA, date, catégorie, libellé, moyen de paiement
-  (espèces, Flooz, T-Money, banque, chèque, autre), chantier ou projet, photo du reçu ou PDF, note.
+  (espèces, Flooz, T-Money, banque, chèque, autre), chantier ou référence, photo du reçu ou PDF, note.
   Chaque saisie garde le nom de la personne qui l’a faite.
 - **Caisses** : chaque personne a sa caisse, et il y a une caisse générale. Un revenu encaissé ou une dépense payée
   par un membre entre ou sort de **sa** caisse. Le membre **dépose** ensuite l’argent à la caisse générale :
@@ -32,7 +35,7 @@ Prochaines étapes : journal avec corrections et historique, tableau de bord et 
 ## Sécurité
 
 Mots de passe hachés (PBKDF2), cookie de session `HttpOnly`/`Secure`, 10 essais de connexion par 15 minutes,
-écritures refusées depuis un autre site, reçus visibles seulement par leur auteur et les comptes « voit tout ».
+écritures refusées depuis un autre site, reçus visibles seulement par leur auteur, l’administrateur et les gestionnaires du projet de la saisie.
 Le premier compte administrateur ne peut être créé qu’avec le code secret `SETUP_CODE`.
 
 ## Mise en ligne sur Cloudflare (une seule fois)
@@ -46,7 +49,7 @@ Le premier compte administrateur ne peut être créé qu’avec le code secret `
    (au moins 12 caractères, gardé pour soi).
 4. Le domaine `finances.tes-home.com` est déclaré dans `wrangler.jsonc` ; Cloudflare le crée au premier déploiement.
 5. Ouvrir https://finances.tes-home.com, entrer le code d’installation et créer le compte administrateur.
-   Ensuite : onglet **Membres et accès** pour créer les comptes de l’équipe.
+   Ensuite : onglet **Membres** pour créer les comptes de l’équipe et choisir leur accès à chaque projet.
 
 Chaque push sur `main` redéploie l’application et applique les nouvelles migrations.
 

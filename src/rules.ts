@@ -1,8 +1,9 @@
 // Business rules shared by the API and the tests. No Cloudflare imports here.
 
 /**
- * Access: 0 none; 1 records entries in their own cash box and sees their own; 2 also manages the general cash box:
- * records entries in it, confirms deposits, hands out cash and sees every box and entry.
+ * Access to a project, given per member by the administrator (the administrator has 2 everywhere):
+ * 0 none; 1 records entries in their own cash box of that project and sees their own; 2 also manages the project's
+ * general cash box: records entries in it, confirms deposits, hands out cash and sees every box and entry of the project.
  */
 export const ACCESS = {none: 0, own: 1, all: 2} as const;
 export const validAccess = (value: unknown): value is 0 | 1 | 2 => value === 0 || value === 1 || value === 2;
@@ -26,6 +27,7 @@ export const LABEL_MAX = 120;
 export const PROJECT_MAX = 80;
 export const NOTE_MAX = 1000;
 export const CATEGORY_NAME_MAX = 60;
+export const PROJECT_NAME_MAX = 60;
 /** Receipts are photos or PDF, at most 15 MB (photos are shrunk by the page before sending). */
 export const RECEIPT_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 export const RECEIPT_MAX_BYTES = 15 * 1024 * 1024;
@@ -164,6 +166,14 @@ export function parseCategory(input: unknown): {name: string; kind: EntryKind} |
   const name = clean(raw.name, CATEGORY_NAME_MAX).replace(/\s+/g, " ");
   if (name.length < 2) return {error: "Le nom de la catégorie doit contenir au moins 2 caractères."};
   return {name, kind: raw.kind};
+}
+
+/** Checks a project (company) name and colour, set by the administrator. */
+export function parseProject(input: unknown): {name: string; color: string} | {error: string} {
+  const raw = isObject(input) ? input : {};
+  const name = clean(raw.name, PROJECT_NAME_MAX).replace(/\s+/g, " ");
+  if (name.length < 2) return {error: "Le nom du projet doit contenir au moins 2 caractères."};
+  return {name, color: validColor(raw.color) ? raw.color : COLORS[0]};
 }
 
 /** 1250000 → « 1 250 000 FCFA ». */

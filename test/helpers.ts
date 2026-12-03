@@ -70,8 +70,9 @@ export const ORIGIN = "https://finances.tes-home.com";
 export const PAGES: Pages = {app: "PAGE:app", login: "PAGE:login", setup: "PAGE:setup", denied: "PAGE:denied"};
 
 /** Sends a request to the app the way a browser on the site would. */
-export function call(env: Env, path: string, init: {method?: string; body?: unknown; cookie?: string; headers?: Record<string, string>; raw?: BodyInit} = {}) {
-  const headers: Record<string, string> = {...init.headers};
+/** project: the project chosen in the page, sent as X-Project (1 is TES-HOME, the first project of the migrations). */
+export function call(env: Env, path: string, init: {method?: string; body?: unknown; cookie?: string; headers?: Record<string, string>; raw?: BodyInit; project?: number} = {}) {
+  const headers: Record<string, string> = {"x-project": String(init.project ?? 1), ...init.headers};
   if (init.cookie) headers.cookie = init.cookie;
   const method = init.method ?? (init.body !== undefined || init.raw !== undefined ? "POST" : "GET");
   if (method !== "GET") headers.origin ??= ORIGIN;

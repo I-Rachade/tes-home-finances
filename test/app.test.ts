@@ -1,6 +1,7 @@
 import {test, beforeEach} from "node:test";
 import assert from "node:assert/strict";
-import type {DatabaseSync} from "node:sqlite";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
 import type {Env} from "../src/env.ts";
 import {call, cookieOf, createEnv} from "./helpers.ts";
 import {parseAmount, parseEntry, validEntryDate} from "../src/rules.ts";
@@ -15,8 +16,9 @@ async function install() {
   assert.equal(response.status, 200, await response.clone().text());
   return cookieOf(response);
 }
-async function addMember(username: string, access: number) {
-  const response = await call(env, "/api/users", {cookie: admin, body: {action: "save", name: "Membre " + username, username, password: PASSWORD, access}});
+/** Creates a member with the given access to TES-HOME (project 1), or to other projects. */
+async function addMember(username: string, access: number, projects: Record<number, number> = {1: access}) {
+  const response = await call(env, "/api/users", {cookie: admin, body: {action: "save", name: "Membre " + username, username, password: PASSWORD, projects}});
   assert.equal(response.status, 200, await response.clone().text());
   return (await response.json() as {id: number}).id;
 }
@@ -26,10 +28,11 @@ async function signIn(username: string, password = PASSWORD) {
   return cookieOf(response);
 }
 type Box = {balance: number; pendingOut: number; pendingIn: number};
-type Data = {boxes: {mine: Box; general: Box | null; members: Array<Box & {id: number; name: string}>}; transfers: Array<{id: number; status: string; canDecide: boolean; amount: number; from_name: string | null; to_name: string | null; decided_name: string | null}>; categories: Array<{id: number; name: string; kind: string}>; entries: Array<Record<string, unknown>>; projects: string[]; seesAll: boolean; me: {admin: boolean}};
-const data = async (cookie: string) => await (await call(env, "/api/data", {cookie})).json() as Data;
+type Data = {boxes: {mine: Box; general: Box | null; members: Array<Box & {id: number; name: string; canReceive: boolean}>}; transfers: Array<{id: number; status: string; canDecide: boolean; amount: number; from_name: string | null; to_name: string | null; decided_name: string | null}>; categories: Array<{id: number; name: string; kind: string}>; entries: Array<Record<string, unknown>>; sites: string[]; seesAll: boolean; me: {admin: boolean}; projectId: number};
+const data = async (cookie: string, project = 1) => await (await call(env, "/api/data", {cookie, project})).json() as Data;
 const category = async (cookie: string, name: string) => (await data(cookie)).categories.find(c => c.name === name)!.id;
-const save = (cookie: string, body: Record<string, unknown>) => call(env, "/api/entries", {cookie, body});
+const save = (cookie: string, body: Record<string, unknown>, project = 1) => call(env, "/api/entries", {cookie, body, project});
+const setAccess = (id: number, projectId: number, access: number) => call(env, "/api/users", {cookie: admin, body: {action: "access", id, projectId, access}});
 const errorOf = async (response: Response) => (await response.json() as {error: string}).error;
 
 beforeEach(async () => {
@@ -95,7 +98,7 @@ test("members get nothing until the administrator gives them access", async () =
   // Only the administrator manages accounts.
   assert.equal((await call(env, "/api/users", {cookie})).status, 403);
 
-  assert.equal((await call(env, "/api/users", {cookie: admin, body: {action: "save", id, name: "Membre komla", username: "komla", access: 1}})).status, 200);
+  assert.equal((await setAccess(id, 1, 1)).status, 200);
   assert.equal(await (await call(env, "/", {cookie})).text(), "PAGE:app");
   assert.equal((await data(cookie)).me.admin, false);
   assert.equal((await data(admin)).me.admin, true);
@@ -119,10 +122,10 @@ test("the administrator manages accounts", async () => {
   assert.equal((await call(env, "/api/data", {cookie})).status, 401);
   assert.equal((await call(env, "/api/login", {body: {username: "komla", password: "nouveau-mot-2026"}})).status, 401);
 
-  // The administrator keeps full access and cannot lock themselves out.
+  // The administrator keeps every project and cannot lock themselves out.
   const adminId = (db.prepare("SELECT id FROM users WHERE role='admin'").get() as {id: number}).id;
-  await call(env, "/api/users", {cookie: admin, body: {action: "save", id: adminId, name: "Rachade Issaka", username: "rachade", access: 0}});
-  assert.equal((db.prepare("SELECT access FROM users WHERE id=?").get(adminId) as {access: number}).access, 2);
+  assert.equal((await setAccess(adminId, 1, 0)).status, 400);
+  assert.equal(((await (await call(env, "/api/projects", {cookie: admin})).json()) as {projects: unknown[]}).projects.length, 4);
   assert.equal((await call(env, "/api/users", {cookie: admin, body: {action: "active", id: adminId, active: false}})).status, 400);
 });
 
@@ -139,7 +142,7 @@ test("entries: own view, full view, category kind, project suggestions", async (
   const own = await data(komla);
   assert.equal(own.seesAll, false);
   assert.deepEqual(own.entries.map(e => [e.amount, e.user, e.label, e.project]), [[150000, "Membre komla", "Panneaux", "Chantier Agoè"]]);
-  assert.deepEqual(own.projects, ["Chantier Agoè"]);
+  assert.deepEqual(own.sites, ["Chantier Agoè"]);
   const all = await data(afi);
   assert.equal(all.seesAll, true);
   assert.equal(all.entries.length, 2);
@@ -266,4 +269,101 @@ test("customers: quotes, payments linked to a quote and what remains owed", asyn
   // Members without access see no customers.
   await addMember("afi", 0);
   assert.equal((await call(env, "/api/clients", {cookie: await signIn("afi")})).status, 403);
+});
+
+test("projects: each one has its own entries, boxes, customers and quotes; members only open the projects given to them", async () => {
+  type Projects = {projects: Array<{id: number; name: string; access: number}>};
+  const zedeka = (db.prepare("SELECT id FROM projects WHERE name='Zedeka'").get() as {id: number}).id;
+  // Komla keeps his own box in TES-HOME and manages Zedeka; Afi only works on TES-HOME.
+  const komlaId = await addMember("komla", 1, {1: 1, [zedeka]: 2});
+  await addMember("afi", 1);
+  const komla = await signIn("komla"), afi = await signIn("afi");
+  const list = await (await call(env, "/api/projects", {cookie: komla})).json() as Projects;
+  assert.deepEqual(list.projects.map(p => [p.name, p.access]), [["TES-HOME", 1], ["Zedeka", 2]]);
+
+  const sales = await category(komla, "Vente de packs");
+  assert.equal((await save(komla, {kind: "income", date: today, amount: 100000, categoryId: sales, payment: "cash", project: "Station Lomé"}, zedeka)).status, 200);
+  assert.equal((await save(komla, {kind: "income", date: today, amount: 7000, categoryId: sales, payment: "cash"})).status, 200);
+  // A manager in Zedeka is not a manager in TES-HOME.
+  assert.equal((await save(komla, {kind: "income", date: today, amount: 1, categoryId: sales, payment: "cash", box: "general"})).status, 403);
+  assert.equal((await save(komla, {kind: "income", date: today, amount: 1, categoryId: sales, payment: "cash", box: "general"}, zedeka)).status, 200);
+
+  const z = await data(komla, zedeka), t = await data(komla);
+  assert.equal(z.seesAll, true);
+  assert.equal(t.seesAll, false);
+  assert.deepEqual(z.entries.map(e => e.amount), [1, 100000]);
+  assert.deepEqual(t.entries.map(e => e.amount), [7000]);
+  assert.equal(z.boxes.mine.balance, 100000);
+  assert.equal(t.boxes.mine.balance, 7000);
+  assert.deepEqual(z.sites, ["Station Lomé"]);
+  assert.deepEqual(t.sites, []);
+  // In Zedeka, the boxes that can receive cash are Komla's and the administrator's: Afi is not on the project.
+  assert.deepEqual(z.boxes.members.filter(m => m.canReceive).map(m => m.name), ["Membre komla", "Rachade Issaka"]);
+  const afiId = (db.prepare("SELECT id FROM users WHERE username='afi'").get() as {id: number}).id;
+  assert.equal((await call(env, "/api/transfers", {cookie: komla, project: zedeka, body: {type: "handout", amount: 1000, userId: afiId, date: today, payment: "cash"}})).status, 400);
+
+  // Afi cannot open Zedeka, nor send anything to it.
+  assert.equal((await call(env, "/api/data", {cookie: afi, project: zedeka})).status, 403);
+  assert.equal((await save(afi, {kind: "income", date: today, amount: 1, categoryId: sales, payment: "cash"}, zedeka)).status, 403);
+  assert.equal((await call(env, "/api/data", {cookie: afi, project: 999})).status, 403);
+  assert.equal((await call(env, "/api/data", {cookie: afi, headers: {"x-project": ""}})).status, 403);
+
+  // Customers and quote numbers are per project: the same number can exist in two projects, but a quote is paid in its own project.
+  const client = async (project: number) => (await (await call(env, "/api/clients", {cookie: komla, project, body: {name: "Client " + project}})).json() as {id: number}).id;
+  const cz = await client(zedeka), ct = await client(1);
+  const quote = async (clientId: number, project: number) => call(env, "/api/quotes", {cookie: komla, project, body: {clientId, reference: "D-001", amount: 50000, date: today}});
+  assert.equal((await quote(cz, zedeka)).status, 200);
+  assert.equal((await quote(ct, 1)).status, 200);
+  assert.equal((await quote(ct, zedeka)).status, 404);
+  const zq = db.prepare("SELECT id FROM quotes WHERE client_id=?").get(cz) as {id: number};
+  assert.equal((await save(komla, {kind: "income", date: today, amount: 1000, categoryId: sales, payment: "cash", quoteId: zq.id})).status, 400);
+  type Clients = {clients: Array<{name: string}>};
+  assert.deepEqual((await (await call(env, "/api/clients", {cookie: komla, project: zedeka})).json() as Clients).clients.map(c => c.name), [`Client ${zedeka}`]);
+  assert.deepEqual((await (await call(env, "/api/clients", {cookie: afi})).json() as Clients).clients.map(c => c.name), ["Client 1"]);
+
+  // Taking Komla off Zedeka closes it to him; his entries stay in the project.
+  assert.equal((await setAccess(komlaId, zedeka, 0)).status, 200);
+  assert.equal((await call(env, "/api/data", {cookie: komla, project: zedeka})).status, 403);
+  assert.equal((await data(admin, zedeka)).entries.length, 2);
+});
+
+test("the administrator adds, renames and archives projects", async () => {
+  const project = (body: Record<string, unknown>, cookie = admin) => call(env, "/api/projects", {cookie, body});
+  const created = await project({action: "save", name: "  Solaire   Kara ", color: "#3b82f6"});
+  assert.equal(created.status, 200);
+  const id = (await created.json() as {id: number}).id;
+  assert.equal((await project({action: "save", name: "zedeka"})).status, 409);
+  assert.match(await errorOf(await project({action: "save", name: "x"})), /2 caractères/);
+  assert.equal((await project({action: "save", id, name: "Solaire Kara Nord"})).status, 200);
+  const users = await (await call(env, "/api/users", {cookie: admin})).json() as {projects: Array<{id: number; name: string; active: number}>};
+  assert.ok(users.projects.some(p => p.id === id && p.name === "Solaire Kara Nord"));
+
+  const komlaId = await addMember("komla", 1, {[id]: 1});
+  const komla = await signIn("komla");
+  assert.equal((await project({action: "save", name: "Pirate"}, komla)).status, 403);
+  assert.equal((await data(komla, id)).projectId, id);
+  // An archived project can no longer be opened; a member with no other project is shown the « no access » page.
+  assert.equal((await project({action: "active", id, active: false})).status, 200);
+  assert.equal((await call(env, "/api/data", {cookie: komla, project: id})).status, 403);
+  assert.equal(await (await call(env, "/", {cookie: komla})).text(), "PAGE:denied");
+  assert.equal((await project({action: "active", id, active: true})).status, 200);
+  assert.equal(await (await call(env, "/", {cookie: komla})).text(), "PAGE:app");
+  assert.ok(komlaId);
+});
+
+test("existing data and access move to TES-HOME when projects arrive", () => {
+  // A database as it was before projects: one member with access, one entry and one quote.
+  const old = new DatabaseSync(":memory:");
+  const migration = (name: string) => readFileSync(new URL("../migrations/" + name, import.meta.url), "utf8");
+  old.exec(migration("0001_init.sql"));
+  const now = "2026-12-03T10:00:00.000Z";
+  old.exec(`INSERT INTO users(username,name,role,access,password_hash,password_salt,created_at,updated_at) VALUES
+    ('rachade','Rachade','admin',2,'h','s','${now}','${now}'),('komla','Komla','member',1,'h','s','${now}','${now}'),('afi','Afi','member',0,'h','s','${now}','${now}');
+    INSERT INTO entries(kind,date,amount,category_id,payment,user_id,box_user_id,created_at,updated_at) VALUES ('expense','2026-12-03',5000,1,'cash',2,2,'${now}','${now}');
+    INSERT INTO clients(name,created_by,created_at,updated_at) VALUES ('Famille Mensah',2,'${now}','${now}');
+    INSERT INTO quotes(client_id,reference,amount,date,created_by,created_at) VALUES (1,'D-001',1000,'2026-12-03',2,'${now}');`);
+  old.exec(migration("0002_projects.sql"));
+  assert.deepEqual(old.prepare("SELECT name FROM projects ORDER BY id").all().map(r => r.name), ["TES-HOME", "Zedeka", "GreenInvert", "Point de recharge"]);
+  assert.deepEqual(old.prepare("SELECT project_id,user_id,access FROM project_members").all().map(r => ({...r})), [{project_id: 1, user_id: 2, access: 1}]);
+  for (const table of ["entries", "clients", "quotes"]) assert.equal((old.prepare(`SELECT project_id FROM ${table}`).get() as {project_id: number}).project_id, 1, table);
 });
