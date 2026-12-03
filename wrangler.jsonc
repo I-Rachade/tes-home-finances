@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tes-home-finances",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-05-20",
+  "observability": {"enabled": true},
+  // Icons, manifest and robots.txt; every other request goes to the Worker.
+  "assets": {"directory": "./public"},
+  "rules": [{"type": "Text", "globs": ["**/*.html"], "fallthrough": false}],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tes-home-finances",
+      // Replace with the id shown by: npx wrangler d1 create tes-home-finances
+      "database_id": "00000000-0000-4000-8000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{"binding": "RECEIPTS", "bucket_name": "tes-home-finances-recus"}],
+  "routes": [{"pattern": "finances.tes-home.com", "custom_domain": true}]
+}
