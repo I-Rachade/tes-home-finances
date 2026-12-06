@@ -367,3 +367,41 @@ test("existing data and access move to TES-HOME when projects arrive", () => {
   assert.deepEqual(old.prepare("SELECT project_id,user_id,access FROM project_members").all().map(r => ({...r})), [{project_id: 1, user_id: 2, access: 1}]);
   for (const table of ["entries", "clients", "quotes"]) assert.equal((old.prepare(`SELECT project_id FROM ${table}`).get() as {project_id: number}).project_id, 1, table);
 });
+
+test("box statement: money in, money out, what remains after each line, and who recorded it", async () => {
+  const komlaId = await addMember("komla", 1);
+  const afiId = await addMember("afi", 1);
+  const komla = await signIn("komla"), afi = await signIn("afi");
+  const sales = await category(komla, "Vente de packs"), transport = await category(komla, "Transport");
+  await save(komla, {kind: "income", date: today, amount: 300000, categoryId: sales, payment: "cash", label: "Kit Mensah"});
+  await save(komla, {kind: "expense", date: today, amount: 20000, categoryId: transport, payment: "cash"});
+  await call(env, "/api/transfers", {cookie: komla, body: {type: "deposit", amount: 250000, date: today, payment: "cash"}});
+  type Statement = {name: string; totalIn: number; totalOut: number; balance: number; pendingIn: number; lines: Array<{label: string; in: number; out: number; balance: number; by: string; pending: boolean}>};
+  const read = async (cookie: string, box: string | number) => call(env, "/api/statement?box=" + box, {cookie});
+
+  const mine = await (await read(komla, komlaId)).json() as Statement;
+  assert.equal(mine.name, "Caisse de Membre komla");
+  assert.deepEqual(mine.lines.map(l => [l.label, l.in, l.out, l.balance, l.by]), [
+    ["Kit Mensah", 300000, 0, 300000, "Membre komla"],
+    ["Transport", 0, 20000, 280000, "Membre komla"],
+    ["Remis à la caisse générale", 0, 250000, 30000, "Membre komla"],
+  ]);
+  assert.deepEqual([mine.totalIn, mine.totalOut, mine.balance], [300000, 270000, 30000]);
+
+  // A member reads only their own box; the administrator reads any.
+  assert.equal((await read(komla, "general")).status, 403);
+  assert.equal((await read(afi, komlaId)).status, 403);
+  assert.equal((await read(afi, afiId)).status, 200);
+  assert.equal((await read(admin, 999)).status, 404);
+  assert.equal((await read(admin, "x")).status, 400);
+
+  // The deposit waits on the general box side until it is confirmed.
+  let general = await (await read(admin, "general")).json() as Statement;
+  assert.deepEqual([general.balance, general.pendingIn, general.lines[0].pending], [0, 250000, true]);
+  const id = (await data(admin)).transfers[0].id;
+  await call(env, "/api/transfers/decide", {cookie: admin, body: {id, accept: true}});
+  general = await (await read(admin, "general")).json() as Statement;
+  assert.deepEqual(general.lines.map(l => [l.label, l.in, l.balance, l.by]), [["Reçu de la caisse de Membre komla", 250000, 250000, "Membre komla"]]);
+  // Each project has its own statement.
+  assert.equal((await (await call(env, "/api/statement?box=general", {cookie: admin, project: 2})).json() as Statement).lines.length, 0);
+});

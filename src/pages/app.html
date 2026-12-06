@@ -81,6 +81,16 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
 .boxcard{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
 .boxcard strong{font-size:22px}
 .boxcard.general{border-color:var(--accent);background:var(--accent-soft)}
+[data-box]{cursor:pointer}
+.seelink{font-size:13px;color:var(--accent);font-weight:600;margin-top:4px}
+.stmt-head{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.stmt-head h2{margin:0;flex:1;min-width:0}
+.stmt .item .amt{text-align:right}
+.stmt .item .amt small{display:block;font-weight:500;color:var(--muted);font-size:12px}
+.plus{color:var(--ok)}.minus{color:var(--danger)}
+.stmt .item .t{white-space:normal}
+.totals .b strong{font-size:15px;white-space:normal}
+.stmt .wait{opacity:.6}
 .neg{color:var(--danger)}
 .pending{font-size:13px;color:#b45309;margin-top:2px}
 .decide{background:#fff7e6;border:1px solid #f5d48a;border-radius:12px;padding:12px;margin-bottom:10px;font-size:14px;color:#5c3d00}
@@ -164,6 +174,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
   <div class="list" id="recent"><div class="empty">Chargement…</div></div>
   </section>
   <section id="view-boxes" class="hidden">
+    <div id="statement" class="hidden"></div>
     <div id="boxcards"></div>
     <div class="actions">
       <button type="button" class="btn pri" data-t="deposit">Déposer à la caisse générale</button>
@@ -308,7 +319,7 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
     document.documentElement.style.setProperty('--proj',p.color);
     document.title=p.name+' — Finances';
     if(S.projects.length<2)document.querySelector('.top h1').textContent=p.name;
-    if(changed){S.clients=[];S.openClient=null;S.quoteFor=null;$('quote').value='';$('tform').classList.add('hidden');$('cform').classList.add('hidden')}
+    if(changed){closeStatement();S.clients=[];S.openClient=null;S.quoteFor=null;$('quote').value='';$('tform').classList.add('hidden');$('cform').classList.add('hidden')}
     load();loadClients();
   }
   $('projsel').addEventListener('change',function(){
@@ -481,10 +492,11 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
         '<div class="btns"><button type="button" class="btn pri sm" data-ok="1">Confirmer la réception</button><button type="button" class="btn sm" data-ok="0">Refuser</button></div></div>';
     };
     $('todecide').innerHTML=todo.map(dec).join('');
-    var cards='<div class="boxcard"><small>Ma caisse</small><strong>'+money(b.mine.balance)+'</strong>'+pendingText(b.mine)+'</div>';
-    if(b.general)cards+='<div class="boxcard general"><small>Caisse générale</small><strong>'+money(b.general.balance)+'</strong>'+pendingText(b.general)+'</div>';
-    if(b.members.length)cards+='<h2>Caisse de chaque membre</h2><div class="list" style="margin-bottom:14px">'+b.members.map(function(m){
-      return '<div class="item"><span class="av" style="background:'+esc(m.color)+'">'+esc(initials(m.name))+'</span><div class="main"><div class="t">'+esc(m.name)+(m.active?'':' · désactivé')+'</div>'+pendingText(m)+'</div><div class="amt">'+money(m.balance)+'</div></div>';
+    var see='<div class="seelink">Voir le relevé : entrées, sorties, reste ›</div>';
+    var cards='<div class="boxcard" data-box="'+S.me.id+'"><small>Ma caisse</small><strong>'+money(b.mine.balance)+'</strong>'+pendingText(b.mine)+see+'</div>';
+    if(b.general)cards+='<div class="boxcard general" data-box="general"><small>Caisse générale</small><strong>'+money(b.general.balance)+'</strong>'+pendingText(b.general)+see+'</div>';
+    if(b.members.length)cards+='<h2>Caisse de chaque membre <small style="font-weight:400;color:var(--muted)">(touchez pour le relevé)</small></h2><div class="list" style="margin-bottom:14px">'+b.members.map(function(m){
+      return '<div class="item" data-box="'+m.id+'"><span class="av" style="background:'+esc(m.color)+'">'+esc(initials(m.name))+'</span><div class="main"><div class="t">'+esc(m.name)+(m.active?'':' · désactivé')+'</div>'+pendingText(m)+'</div><div class="amt">'+money(m.balance)+' ›</div></div>';
     }).join('')+'</div>';
     $('boxcards').innerHTML=todo.map(dec).join('')+cards;
     $('transfers').innerHTML=S.transfers.map(function(t){
@@ -502,6 +514,38 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
       .catch(function(err){show(err.message,'err');btn.disabled=false});
   }
   $('todecide').addEventListener('click',decide);$('boxcards').addEventListener('click',decide);
+
+  /* ---------- statement of one box ---------- */
+  $('boxcards').addEventListener('click',function(e){
+    if(e.target.closest('button'))return;var el=e.target.closest('[data-box]');if(el)openStatement(el.getAttribute('data-box'));
+  });
+  function openStatement(box){
+    S.stmtBox=box;var project=S.project;
+    $('statement').innerHTML='<div class="empty">Chargement du relevé…</div>';$('statement').classList.remove('hidden');
+    ['boxcards','transfers','tform'].forEach(function(id){$(id).classList.add('hidden')});
+    document.querySelector('#view-boxes .actions').classList.add('hidden');document.querySelector('#view-boxes > h2').classList.add('hidden');
+    window.scrollTo(0,0);
+    api('/api/statement?box='+encodeURIComponent(box)).then(function(d){if(S.project===project&&S.stmtBox===box)renderStatement(d)})
+      .catch(function(err){closeStatement();show(err.message,'err')});
+  }
+  function closeStatement(){
+    S.stmtBox=null;$('statement').classList.add('hidden');$('statement').innerHTML='';
+    ['boxcards','transfers'].forEach(function(id){$(id).classList.remove('hidden')});
+    document.querySelector('#view-boxes .actions').classList.remove('hidden');document.querySelector('#view-boxes > h2').classList.remove('hidden');
+  }
+  function renderStatement(d){
+    // Newest first on screen; « reste » is what the box held right after that line.
+    var lines=d.lines.slice().reverse().map(function(l){
+      var amount=l.in?'<span class="plus">+ '+fcfa(l.in)+'</span>':'<span class="minus">− '+fcfa(l.out)+'</span>';
+      return '<div class="item'+(l.pending?' wait':'')+'"><div class="main"><div class="t">'+esc(l.label)+'</div><div class="s">'+frDate(l.date)+(l.detail?' · '+esc(l.detail):'')+'</div><div class="s">par <b>'+esc(l.by)+'</b></div></div>'+
+        '<div class="amt">'+amount+'<small>'+(l.pending?'non compté':'reste '+(l.balance<0?'− ':'')+fcfa(Math.abs(l.balance)))+'</small></div></div>';
+    }).join('');
+    $('statement').innerHTML='<div class="stmt-head"><button type="button" class="btn sm" id="stmtback">‹ Caisses</button><h2>'+esc(d.name)+' · '+esc(S.project.name)+'</h2></div>'+
+      '<div class="boxline totals"><div class="b"><small>Entrées</small><strong class="plus">'+fcfa(d.totalIn)+'</strong></div><div class="b"><small>Sorties</small><strong class="minus">'+fcfa(d.totalOut)+'</strong></div><div class="b"><small>Reste</small><strong>'+money(d.balance)+'</strong></div></div>'+
+      (d.pendingIn?'<div class="pending" style="margin:-4px 0 10px">'+fcfa(d.pendingIn)+' en attente de confirmation, pas encore compté</div>':'')+
+      '<div class="list stmt">'+(lines||'<div class="empty">Aucune opération dans cette caisse.</div>')+'</div>';
+    $('stmtback').addEventListener('click',closeStatement);
+  }
   $('tpayment').innerHTML=Object.keys(PAYMENTS).map(function(k){return '<option value="'+k+'">'+PAYMENTS[k]+'</option>'}).join('');
   document.querySelector('#view-boxes .actions').addEventListener('click',function(e){
     var b=e.target.closest('button[data-t]');if(!b)return;S.ttype=b.getAttribute('data-t');

@@ -2,7 +2,7 @@
 import type {Env} from "./env.ts";
 import {allowAttempt, currentUser, endSessions, login, logout, openSession, passwordRecord, recordFailure, sameText, type User} from "./auth.ts";
 import {
-  ACCESS, COLORS, formatFcfa, RECEIPT_MAX_BYTES, RECEIPT_TYPES, clean, normalizeUsername, parseCategory, parseEntry, passwordProblem,
+  ACCESS, COLORS, PAYMENTS, formatFcfa, RECEIPT_MAX_BYTES, RECEIPT_TYPES, clean, normalizeUsername, parseCategory, parseEntry, passwordProblem,
   parseClient, parseProject, parseQuote, parseTransfer, positiveId, validAccess, validColor, validUsername, validUuid,
 } from "./rules.ts";
 
@@ -107,6 +107,7 @@ export async function handle(request: Request, env: Env, pages: Pages): Promise<
     const ctx = await projectContext(env, user, request);
     if (!ctx) return noProject();
     if (path === "/api/data" && method === "GET") return data(env, ctx);
+    if (path === "/api/statement" && method === "GET") return statement(env, ctx, url.searchParams.get("box"));
     if (path === "/api/entries" && method === "POST") return addEntry(request, env, ctx);
     if (path === "/api/clients" && method === "GET") return listClients(env, ctx);
     if (path === "/api/clients" && method === "POST") return saveClient(request, env, ctx);
@@ -330,6 +331,68 @@ async function data(env: Env, ctx: Ctx) {
     categories: categories.results, sites: sites.results.map(p => p.project), entries: entries.results,
     transfers: transfers.results.map(t => ({...t, canDecide: t.status === "pending" && canDecide(ctx, t)})),
   });
+}
+
+type StatementLine = {
+  at: string; date: string; type: "entry" | "transfer"; id: number; label: string; detail: string; by: string;
+  in: number; out: number; pending: boolean; balance: number;
+};
+
+/**
+ * The statement of one cash box of the project (« general » or a member's id), oldest first: every entry and transfer,
+ * money in, money out, what remains after each line and who recorded it. Managers read any box, members their own.
+ * Like the balances, a transfer leaves the sender's box at once but enters the receiver's only once confirmed:
+ * a transfer still waiting is listed without counting.
+ */
+async function statement(env: Env, ctx: Ctx, box: string | null) {
+  const general = box === "general", owner = general ? null : positiveId(box);
+  if (!general && !owner) return fail("Caisse invalide.");
+  if (ctx.access < ACCESS.all && owner !== ctx.user.id) return fail("Vous ne pouvez voir que votre propre caisse.", 403);
+  const boxSql = general ? "IS NULL" : "=?", boxArgs = general ? [] : [owner];
+  const [owners, entries, transfers] = await Promise.all([
+    general ? Promise.resolve(null) : env.DB.prepare("SELECT name FROM users WHERE id=?").bind(owner).first<{name: string}>(),
+    env.DB.prepare(`SELECT e.id,e.kind,e.date,e.amount,e.label,e.project,e.payment,e.created_at,c.name AS category,u.name AS by_name,q.reference AS quote_ref
+      FROM entries e JOIN categories c ON c.id=e.category_id JOIN users u ON u.id=e.user_id LEFT JOIN quotes q ON q.id=e.quote_id
+      WHERE e.project_id=? AND e.deleted_at IS NULL AND e.box_user_id ${boxSql}`).bind(ctx.projectId, ...boxArgs)
+      .all<{id: number; kind: string; date: string; amount: number; label: string; project: string; payment: string; created_at: string; category: string; by_name: string; quote_ref: string | null}>(),
+    env.DB.prepare(`SELECT t.id,t.date,t.amount,t.payment,t.note,t.status,t.created_at,t.from_user_id,t.to_user_id,f.name AS from_name,o.name AS to_name,c.name AS by_name,d.name AS decided_name
+      FROM transfers t JOIN users c ON c.id=t.created_by LEFT JOIN users f ON f.id=t.from_user_id LEFT JOIN users o ON o.id=t.to_user_id LEFT JOIN users d ON d.id=t.decided_by
+      WHERE t.project_id=? AND t.status<>'refused' AND (t.from_user_id ${boxSql} OR t.to_user_id ${boxSql})`).bind(ctx.projectId, ...boxArgs, ...boxArgs)
+      .all<{id: number; date: string; amount: number; payment: string; note: string; status: string; created_at: string; from_user_id: number | null; to_user_id: number | null; from_name: string | null; to_name: string | null; by_name: string; decided_name: string | null}>(),
+  ]);
+  if (!general && !owners) return fail("Caisse introuvable.", 404);
+  const lines: Array<Omit<StatementLine, "balance">> = [];
+  for (const e of entries.results) {
+    const income = e.kind === "income";
+    lines.push({
+      at: e.created_at, date: e.date, type: "entry", id: e.id, label: e.label || e.category,
+      detail: [e.label ? e.category : "", PAYMENTS[e.payment] ?? "", e.quote_ref ? "devis " + e.quote_ref : "", e.project].filter(Boolean).join(" · "),
+      by: e.by_name, in: income ? e.amount : 0, out: income ? 0 : e.amount, pending: false,
+    });
+  }
+  for (const t of transfers.results) {
+    // The same transfer seen from this box: money leaving it, or money arriving in it.
+    const leaving = general ? t.from_user_id === null : t.from_user_id === owner;
+    const other = leaving ? (t.to_user_id === null ? "la caisse générale" : "la caisse de " + t.to_name) : (t.from_user_id === null ? "la caisse générale" : "la caisse de " + t.from_name);
+    const pending = t.status === "pending";
+    lines.push({
+      at: t.created_at, date: t.date, type: "transfer", id: t.id, label: (leaving ? "Remis à " : "Reçu de ") + other,
+      detail: [PAYMENTS[t.payment] ?? "", t.note, pending ? "en attente de confirmation" : t.decided_name ? "confirmé par " + t.decided_name : ""].filter(Boolean).join(" · "),
+      by: t.by_name, in: leaving ? 0 : t.amount, out: leaving ? t.amount : 0, pending: pending && !leaving,
+    });
+  }
+  lines.sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at) || a.id - b.id);
+  let balance = 0, totalIn = 0, totalOut = 0, pendingIn = 0;
+  const rows: StatementLine[] = lines.map(line => {
+    if (line.pending) pendingIn += line.in;
+    else {
+      balance += line.in - line.out;
+      totalIn += line.in;
+      totalOut += line.out;
+    }
+    return {...line, balance};
+  });
+  return json({box: general ? "general" : owner, name: general ? "Caisse générale" : "Caisse de " + owners!.name, totalIn, totalOut, balance, pendingIn, lines: rows});
 }
 
 /** The receiver decides on a pending transfer: the member who gets the money, or a manager of the project's general box. */
