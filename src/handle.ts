@@ -381,7 +381,8 @@ async function statement(env: Env, ctx: Ctx, box: string | null) {
       by: t.by_name, in: leaving ? 0 : t.amount, out: leaving ? t.amount : 0, pending: pending && !leaving,
     });
   }
-  lines.sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at) || a.id - b.id);
+  // Same date and same instant (several saves within one millisecond): entries first, then by number.
+  lines.sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at) || a.type.localeCompare(b.type) || a.id - b.id);
   let balance = 0, totalIn = 0, totalOut = 0, pendingIn = 0;
   const rows: StatementLine[] = lines.map(line => {
     if (line.pending) pendingIn += line.in;
