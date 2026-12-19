@@ -109,6 +109,7 @@ export async function handle(request: Request, env: Env, pages: Pages): Promise<
     if (path === "/api/data" && method === "GET") return data(env, ctx);
     if (path === "/api/statement" && method === "GET") return statement(env, ctx, url.searchParams.get("box"));
     if (path === "/api/entries" && method === "POST") return addEntry(request, env, ctx);
+    if (path === "/api/entries/delete" && method === "POST") return deleteEntry(request, env, ctx);
     if (path === "/api/clients" && method === "GET") return listClients(env, ctx);
     if (path === "/api/clients" && method === "POST") return saveClient(request, env, ctx);
     if (path === "/api/quotes" && method === "POST") return addQuote(request, env, ctx);
@@ -427,6 +428,20 @@ async function decideTransfer(request: Request, env: Env, ctx: Ctx) {
   const decided = await env.DB.prepare("UPDATE transfers SET status=?,decided_by=?,decided_at=? WHERE id=? AND status='pending'")
     .bind(body.accept ? "confirmed" : "refused", ctx.user.id, new Date().toISOString(), id).run();
   if (!decided.meta.changes) return fail("Ce mouvement a déjà été traité. Rechargez la page.", 409);
+  return json({ok: true});
+}
+
+/**
+ * The administrator deletes an entry entered by mistake. It stays in the database, hidden (deleted_at, deleted_by):
+ * it leaves the lists, its cash box and, for a customer payment, what the quote counts as paid.
+ */
+async function deleteEntry(request: Request, env: Env, ctx: Ctx) {
+  if (ctx.user.role !== "admin") return fail("Seul l’administrateur peut supprimer une saisie.", 403);
+  const id = positiveId((await readJson(request))?.id);
+  if (!id) return fail("Données invalides.");
+  const deleted = await env.DB.prepare("UPDATE entries SET deleted_at=?,deleted_by=? WHERE id=? AND project_id=? AND deleted_at IS NULL")
+    .bind(new Date().toISOString(), ctx.user.id, id, ctx.projectId).run();
+  if (!deleted.meta.changes) return fail("Cette saisie n’existe pas ou a déjà été supprimée. Rechargez la page.", 404);
   return json({ok: true});
 }
 

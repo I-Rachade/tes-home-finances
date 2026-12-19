@@ -405,3 +405,37 @@ test("box statement: money in, money out, what remains after each line, and who 
   // Each project has its own statement.
   assert.equal((await (await call(env, "/api/statement?box=general", {cookie: admin, project: 2})).json() as Statement).lines.length, 0);
 });
+
+test("the administrator deletes an entry: it leaves the lists, the cash box and the quote, and is kept with who deleted it", async () => {
+  const komlaId = await addMember("komla", 2);
+  const komla = await signIn("komla");
+  const transport = await category(komla, "Transport"), sales = await category(komla, "Vente de packs");
+  await save(komla, {kind: "expense", date: today, amount: 20000, categoryId: transport, payment: "cash", label: "Carburant"});
+  const client = await (await call(env, "/api/clients", {cookie: komla, body: {name: "Cliente Paristone"}})).json() as {id: number};
+  const quote = await (await call(env, "/api/quotes", {cookie: komla, body: {clientId: client.id, reference: "D-1", subject: "6kva", amount: 500000, date: today}})).json() as {id: number};
+  assert.ok(quote.id, JSON.stringify(quote));
+  await save(komla, {kind: "income", date: today, amount: 150000, categoryId: sales, payment: "cash", label: "Acompte", quoteId: quote.id});
+  const [payment, fuel] = (await data(admin)).entries as Array<{id: number}>;
+  const del = (cookie: string, id: unknown, project = 1) => call(env, "/api/entries/delete", {cookie, body: {id}, project});
+
+  // Only the administrator, and only in the entry's project.
+  assert.equal((await del(komla, fuel.id)).status, 403);
+  assert.equal((await del(admin, fuel.id, 2)).status, 404);
+  assert.equal((await del(admin, "x")).status, 400);
+  assert.equal((await data(komla)).boxes.mine.balance, 130000);
+
+  assert.equal((await del(admin, fuel.id)).status, 200);
+  assert.equal((await del(admin, fuel.id)).status, 404);
+  const after = await data(admin);
+  assert.deepEqual(after.entries.map(e => e.id), [payment.id]);
+  assert.equal(after.boxes.members.find(m => m.id === komlaId)!.balance, 150000);
+  const statement = await (await call(env, "/api/statement?box=" + komlaId, {cookie: admin})).json() as {lines: Array<{id: number}>};
+  assert.deepEqual(statement.lines.map(l => l.id), [payment.id]);
+  const row = db.prepare("SELECT deleted_at IS NOT NULL AS gone,deleted_by FROM entries WHERE id=?").get(fuel.id) as {gone: number; deleted_by: number};
+  assert.deepEqual({...row}, {gone: 1, deleted_by: 1});
+
+  // A deleted customer payment is owed again.
+  assert.equal((await del(admin, payment.id)).status, 200);
+  const clients = await (await call(env, "/api/clients", {cookie: admin})).json() as {clients: Array<{quotes: Array<{due: number}>}>};
+  assert.equal(clients.clients[0].quotes[0].due, 500000);
+});

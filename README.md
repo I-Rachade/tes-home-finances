@@ -28,6 +28,9 @@ Adresse prévue : **https://finances.tes-home.com**.
   Un revenu peut être lié à un devis : c’est un paiement du client. Pour chaque devis, l’application montre ce qui est
   payé et le reste à payer, et pour tous les clients le total qu’ils doivent. Un paiement ne peut pas dépasser le reste dû.
   Seul un gestionnaire peut annuler un devis (le client ne le doit plus).
+- **Suppression** : l’administrateur peut supprimer une saisie faite par erreur (bouton « Supprimer » sous la saisie,
+  dans la liste ou dans le relevé d’une caisse, puis confirmation). La saisie sort des listes, de la caisse et, pour un
+  paiement client, du montant payé du devis. Elle n’est pas effacée de la base : on garde qui l’a supprimée et quand.
 - **Catégories** : Matériel solaire, Transport, Salaires, Loyer, Marketing (dépenses) ;
   Vente de packs, Installation, Investisseurs (revenus). Les membres peuvent en ajouter.
 - **Installable** sur le téléphone (icône « Finances »).

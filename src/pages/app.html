@@ -111,6 +111,9 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
 .item .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .item .acts .in{height:34px;width:auto;font-size:13px}
 .btn.sm{height:34px;padding:0 10px;font-size:13px;font-weight:500}
+.del{margin-top:6px;font-size:13px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.linkbtn.danger{color:var(--danger)}
+.btn.sm.danger{background:var(--danger);border-color:var(--danger);color:#fff}
 .pw{margin-top:8px;font-size:13px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .pw code{background:var(--hover);padding:6px 8px;border-radius:8px;font-size:14px}
 .top{border-top:4px solid var(--proj,var(--accent))}
@@ -286,9 +289,37 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
       var title=e.label||e.category,sub=[frDate(e.date),e.label?e.category:'',PAYMENTS[e.payment]||'',e.quote_ref?'devis '+e.quote_ref+' ('+e.client+')':'',e.project||''].filter(Boolean).join(' · ');
       var who='<div class="s">'+(e.box?'Caisse de '+esc(e.box):'Caisse générale')+(S.seesAll||e.user!==S.me.name?' · saisi par '+esc(e.user):'')+'</div>';
       var rec=e.receipt_id?' · <a href="/api/receipts/'+esc(e.receipt_id)+'" target="_blank" rel="noopener">reçu</a>':'';
-      return '<div class="item"><div class="main"><div class="t">'+esc(title)+'</div><div class="s">'+esc(sub)+rec+'</div>'+who+'</div><div class="amt '+e.kind+'">'+(e.kind==='expense'?'−':'+')+' '+fcfa(e.amount)+'</div></div>';
+      return '<div class="item"><div class="main"><div class="t">'+esc(title)+'</div><div class="s">'+esc(sub)+rec+'</div>'+who+delControl(e.id)+'</div><div class="amt '+e.kind+'">'+(e.kind==='expense'?'−':'+')+' '+fcfa(e.amount)+'</div></div>';
     }).join('');
   }
+  /* ---------- deleting an entry (administrator): « Supprimer », then a confirmation on the same line ---------- */
+  function delControl(id){
+    if(!S.admin)return '';
+    if(S.delAsk===id)return '<div class="del" data-del="'+id+'">Supprimer cette saisie ? <button type="button" class="btn sm danger" data-d="yes">Oui, supprimer</button><button type="button" class="btn sm" data-d="no">Annuler</button></div>';
+    return '<div class="del" data-del="'+id+'"><button type="button" class="linkbtn danger" data-d="ask">Supprimer</button></div>';
+  }
+  function onDelete(e){
+    var b=e.target.closest('button[data-d]');if(!b)return;
+    e.stopPropagation();
+    var id=Number(b.closest('[data-del]').getAttribute('data-del')),d=b.getAttribute('data-d');
+    if(d!=='yes'){S.delAsk=d==='ask'?id:null;redrawDel();return}
+    b.disabled=true;hideMsg();
+    api('/api/entries/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})})
+      .then(function(){S.delAsk=null;show('Saisie supprimée.','ok');return refreshAfterDelete()})
+      .catch(function(err){show(err.message,'err');b.disabled=false});
+  }
+  function redrawDel(){
+    renderRecent();
+    if(S.stmtData)renderStatement(S.stmtData);
+  }
+  function refreshAfterDelete(){
+    var box=S.stmtBox;
+    return load().then(function(){
+      if(box&&S.stmtBox===box)return api('/api/statement?box='+encodeURIComponent(box)).then(function(d){if(S.stmtBox===box)renderStatement(d)});
+    });
+  }
+  $('recent').addEventListener('click',onDelete);
+  $('statement').addEventListener('click',onDelete);
   function load(){
     var project=S.project;
     return api('/api/data').then(function(d){
@@ -529,15 +560,16 @@ textarea.in{height:auto;min-height:70px;padding:10px 12px;resize:vertical}
       .catch(function(err){closeStatement();show(err.message,'err')});
   }
   function closeStatement(){
-    S.stmtBox=null;$('statement').classList.add('hidden');$('statement').innerHTML='';
+    S.stmtBox=null;S.stmtData=null;S.delAsk=null;$('statement').classList.add('hidden');$('statement').innerHTML='';
     ['boxcards','transfers'].forEach(function(id){$(id).classList.remove('hidden')});
     document.querySelector('#view-boxes .actions').classList.remove('hidden');document.querySelector('#view-boxes > h2').classList.remove('hidden');
   }
   function renderStatement(d){
+    S.stmtData=d;
     // Newest first on screen; « reste » is what the box held right after that line.
     var lines=d.lines.slice().reverse().map(function(l){
       var amount=l.in?'<span class="plus">+ '+fcfa(l.in)+'</span>':'<span class="minus">− '+fcfa(l.out)+'</span>';
-      return '<div class="item'+(l.pending?' wait':'')+'"><div class="main"><div class="t">'+esc(l.label)+'</div><div class="s">'+frDate(l.date)+(l.detail?' · '+esc(l.detail):'')+'</div><div class="s">par <b>'+esc(l.by)+'</b></div></div>'+
+      return '<div class="item'+(l.pending?' wait':'')+'"><div class="main"><div class="t">'+esc(l.label)+'</div><div class="s">'+frDate(l.date)+(l.detail?' · '+esc(l.detail):'')+'</div><div class="s">par <b>'+esc(l.by)+'</b></div>'+(l.type==='entry'?delControl(l.id):'')+'</div>'+
         '<div class="amt">'+amount+'<small>'+(l.pending?'non compté':'reste '+(l.balance<0?'− ':'')+fcfa(Math.abs(l.balance)))+'</small></div></div>';
     }).join('');
     $('statement').innerHTML='<div class="stmt-head"><button type="button" class="btn sm" id="stmtback">‹ Caisses</button><h2>'+esc(d.name)+' · '+esc(S.project.name)+'</h2></div>'+
